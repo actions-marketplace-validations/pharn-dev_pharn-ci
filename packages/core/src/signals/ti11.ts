@@ -13,6 +13,8 @@ import {
   coverageByBaseOf,
   DISABLING_IF,
   ifExpression,
+  isTinyTimeout,
+  isTrueValue,
   keptBy,
   NAMED_TEST_FILES,
   SENTENCES,
@@ -21,7 +23,7 @@ import {
 import { inPlaceContexts, inPlacePairs, oneLineRunCommand } from "./ti11InPlace.js";
 import { testKeysOf } from "./ti11Keys.js";
 import { lostWork } from "./ti11NewNodes.js";
-import { judgeParsed, parseWorkflowFiles, type TI11Pool } from "./ti11Parsed.js";
+import { judgeParsed, keptSets, netAddedRuns, netAddedWords, parseWorkflowFiles, type TI11Pool } from "./ti11Parsed.js";
 import type { InPlaceContext } from "./ti11SameRun.js";
 import { sameTestRun } from "./ti11SameRun.js";
 import { flowItems, indentOf, keyValue, stripComment } from "./yamlLines.js";
@@ -251,7 +253,8 @@ export function detectTI11(
   // re-pairs them but adds none, so it keeps no removed step elsewhere.
   for (const workflow of parsed) {
     if (!excusing.has(workflow.file.path)) continue;
-    for (const key of workflow.netAddedKeys) keptKeys.add(key);
+    // The line reading knows words, not runs, so words answer it.
+    for (const key of netAddedWords(workflow)) keptKeys.add(key);
   }
   const binaries = diff.filter(
     (file) => (isWorkflowFile(file.path) || isWorkflowFile(file.oldPath)) && file.binary === true,
@@ -260,9 +263,8 @@ export function detectTI11(
   const pool: TI11Pool = {
     addedKeys,
     removedKeys,
-    keptKeys,
-    keptByBase: byBaseOf(keptKeys),
-    keptCoverage: coverageByBaseOf(keptKeys),
+    ...keptSets(keptKeys),
+    words: keptSets(new Set()),
     excusing,
     lost: () => {
       if (lost === undefined) lost = lostWork(parsed, [...rest, ...binaries]);
@@ -272,22 +274,27 @@ export function detectTI11(
   // A parsed workflow's removed step is kept only by the net additions of parsed files and by the `run:` lines of the
   // files read by their diff lines, never by their other added lines (fail closed: the PR picks which files are unknown).
   const parsedKeptKeys = new Set<string>();
+  const parsedKeptWords = new Set<string>();
   for (const workflow of parsed) {
     if (!excusing.has(workflow.file.path)) continue;
-    for (const key of workflow.netAddedKeys) parsedKeptKeys.add(key);
+    for (const key of netAddedRuns(workflow)) parsedKeptKeys.add(key);
+    for (const key of netAddedWords(workflow)) parsedKeptWords.add(key);
   }
   for (const { file, added, addedLineKeys } of keyed) {
     if (!excusing.has(file.path)) continue;
     const shaped = runShapedLines(added);
     for (const [index, keys] of addedLineKeys.entries()) {
-      if (shaped[index]) for (const key of keys) parsedKeptKeys.add(key);
+      if (!shaped[index]) continue;
+      for (const key of keys) {
+        parsedKeptKeys.add(key);
+        parsedKeptWords.add(key);
+      }
     }
   }
   const parsedPool: TI11Pool = {
     ...pool,
-    keptKeys: parsedKeptKeys,
-    keptByBase: byBaseOf(parsedKeptKeys),
-    keptCoverage: coverageByBaseOf(parsedKeptKeys),
+    ...keptSets(parsedKeptKeys),
+    words: keptSets(parsedKeptWords),
   };
   const contextOf = inPlaceContexts(diff, sources, repoFiles, wholeDiff);
 
@@ -343,7 +350,10 @@ function judgeLines(
     if (kv === null || kv.key !== key || removedPairs.has(pairOf(entry.text))) return null;
     return { value: kv.value };
   };
-  const isLenient = (entry: DiffLineText) => newPair(entry, "continue-on-error")?.value === "true";
+  const isLenient = (entry: DiffLineText) => {
+    const pair = newPair(entry, "continue-on-error");
+    return pair !== null && isTrueValue(pair.value);
+  };
   const isDisabling = (entry: DiffLineText) => {
     const pair = newPair(entry, "if");
     return pair !== null && DISABLING_IF.test(ifExpression(pair.value));
@@ -433,7 +443,7 @@ function judgeLines(
 
   const rushed = added.find((entry) => {
     const pair = newPair(entry, "timeout-minutes");
-    return pair !== null && /^\d+$/.test(pair.value) && Number(pair.value) <= 1;
+    return pair !== null && isTinyTimeout(pair.value);
   });
   if (rushed !== undefined) emit("warn", rushed.line, SENTENCES.timeout);
   return signals;

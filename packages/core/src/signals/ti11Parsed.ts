@@ -16,14 +16,18 @@ import {
   coverageByBaseOf,
   DISABLING_IF,
   ifExpressionWhole,
+  isTinyTimeout,
+  isTrueValue,
   keptBy,
   NAMED_TEST_FILES,
   SENTENCES,
   withoutNamedTestFiles,
 } from "./ti11Compare.js";
 import { blockNumbers } from "./ti11InPlace.js";
-import { testKeysOfWhole } from "./ti11Keys.js";
+import { heldKey, testKeysOfWhole, unheldKey } from "./ti11Keys.js";
+import { liveLines } from "./ti11LiveLines.js";
 import { isNewJob, isNewStep } from "./ti11NewNodes.js";
+import { type KeptRun, type StepRun, settingChanges } from "./ti11RunSettings.js";
 import type { InPlaceContext } from "./ti11SameRun.js";
 import { isPoetryToUvPytest, sameTestRun } from "./ti11SameRun.js";
 import { settingsComparer, type WorkflowCopy } from "./ti11Settings.js";
@@ -43,7 +47,10 @@ import { keyValue } from "./yamlLines.js";
  * `ti11Steps.ts`. All linear in the copies: no helper here backtracks over a run of white space.
  */
 
-/** One run line of a step with the test keys it holds. */
+/**
+ * One run line of a step with the test keys it holds. A command in a heredoc, in a string or after an `exit` gives a held
+ * key (`heldKey`), which is another key than that of the command that runs (`ti11LiveLines.ts`).
+ */
 interface KeyedLine {
   line: number;
   keys: string[];
@@ -66,10 +73,70 @@ export interface ParsedWorkflow {
    * may keep a removed test step, in this file or another. Swapping two steps' `id` or `name` adds none.
    */
   netAddedKeys: Set<string>;
-  /** For each base step, the keys it loses that a head step of the same file gains (the same job's first). */
-  madeUp: Map<WorkflowStep, Set<string>>;
-  keyed: (step: WorkflowStep) => { lines: KeyedLine[]; all: Set<string> };
+  /** For each base step, the keys it loses that a head step of the same file gains (the same job's first), with that step. */
+  madeUp: Map<WorkflowStep, Map<string, HeadRun>>;
+  /** The two copies when both are known. */
+  copies: { base: WorkflowCopy; head: WorkflowCopy } | null;
+  keyed: (step: WorkflowStep) => KeyedStep;
 }
+
+/** A head step that gains a key, with its job. */
+interface HeadRun {
+  step: WorkflowStep;
+  job: WorkflowJob;
+}
+
+/**
+ * The keys of a step's run lines. `all` holds the held form of every key that runs too, because a command that runs still
+ * holds its words: a heredoc that became a command loses nothing, and a command that became a heredoc loses its key.
+ */
+interface KeyedStep {
+  lines: KeyedLine[];
+  all: Set<string>;
+}
+
+function keyedStep(step: WorkflowStep): KeyedStep {
+  const all = new Set<string>();
+  const live = liveLines(
+    step.runLine !== null ? [step.keys.get("run")?.value ?? ""] : step.runLines.map((l) => l.text),
+  );
+  const lines = step.runLines.map((entry, index) => {
+    const read = live[index];
+    // Every command of the line counts as words, so losing the words is always a loss, however the script was read; one
+    // that runs counts as a run too. The reading can only add a finding: words that stay and no longer run.
+    const words = testKeysOfWhole(step.runLine === null ? entry.text : (step.keys.get("run")?.value ?? ""));
+    const runs = new Set(read === null || read === undefined || read.held ? [] : testKeysOfWhole(read.text));
+    for (const key of words) all.add(heldKey(key));
+    for (const key of runs) all.add(key);
+    return { line: entry.line, keys: words.map((key) => (runs.has(key) ? key : heldKey(key))) };
+  });
+  return { lines, all };
+}
+
+/** Added keys that may keep a removed one, grouped as `keptBy` and `classifyKey` read them. */
+export interface KeptSets {
+  keptKeys: ReadonlySet<string>;
+  keptByBase: ReadonlyMap<string, string[][]>;
+  keptCoverage: ReadonlyMap<string, CoverageCandidate[]>;
+}
+
+export const keptSets = (keptKeys: ReadonlySet<string>): KeptSets => ({
+  keptKeys,
+  keptByBase: byBaseOf(keptKeys),
+  keptCoverage: coverageByBaseOf(keptKeys),
+});
+
+/**
+ * The net additions of a parsed file whose command runs and whose words were added too. Both must hold: a command that
+ * was text and runs now adds a run but no words, so it cannot stand for a run that was removed elsewhere (CORE-1607).
+ */
+export function netAddedRuns(workflow: ParsedWorkflow): string[] {
+  return [...workflow.netAddedKeys].filter((key) => unheldKey(key) === null && workflow.netAddedKeys.has(heldKey(key)));
+}
+
+/** The commands whose words more head steps than base steps hold, run or not. */
+export const netAddedWords = (workflow: ParsedWorkflow): string[] =>
+  [...workflow.netAddedKeys].flatMap((key) => unheldKey(key) ?? []);
 
 /** The sets one call builds from every workflow file and the rules read. */
 export interface TI11Pool {
@@ -83,6 +150,8 @@ export interface TI11Pool {
   keptKeys: ReadonlySet<string>;
   keptByBase: ReadonlyMap<string, string[][]>;
   keptCoverage: ReadonlyMap<string, CoverageCandidate[]>;
+  /** The same over the words alone, run or not (`netAddedWords`): what a command that was only text is compared with. */
+  words: KeptSets;
   excusing: ReadonlySet<string>;
   /** What the steps of every changed workflow lost (`lostWork`), read on first need; the line reading never asks. */
   lost: () => ReadonlySet<string> | null;
@@ -143,14 +212,11 @@ function describe(file: DiffFile, baseCopy: WorkflowCopy | null, headCopy: Workf
   const base = baseCopy === null ? null : baseCopy.layout;
   const head = headCopy === null ? null : headCopy.layout;
   const sameSettings = baseCopy === null || headCopy === null ? null : settingsComparer(baseCopy, headCopy);
-  const memo = new Map<WorkflowStep, { lines: KeyedLine[]; all: Set<string> }>();
+  const memo = new Map<WorkflowStep, KeyedStep>();
   const keyed = (step: WorkflowStep) => {
     let held = memo.get(step);
     if (held === undefined) {
-      const lines = step.runLines.map((entry) => ({ line: entry.line, keys: testKeysOfWhole(entry.text) }));
-      const all = new Set<string>();
-      for (const entry of lines) for (const key of entry.keys) all.add(key);
-      held = { lines, all };
+      held = keyedStep(step);
       memo.set(step, held);
     }
     return held;
@@ -159,7 +225,7 @@ function describe(file: DiffFile, baseCopy: WorkflowCopy | null, headCopy: Workf
   const addedKeys = new Set<string>();
   const removedKeys = new Set<string>();
   /** Per key, the head steps that gain it, each with the base job of its job (undefined when the job has none). */
-  const gains = new Map<string, (WorkflowJob | undefined)[]>();
+  const gains = new Map<string, (HeadRun & { jobBase: WorkflowJob | undefined })[]>();
   /** Per key, the base steps that lose it, each with its job. */
   const losses = new Map<string, { step: WorkflowStep; job: WorkflowJob }[]>();
   if (head !== null) {
@@ -172,8 +238,9 @@ function describe(file: DiffFile, baseCopy: WorkflowCopy | null, headCopy: Workf
           if (had?.has(key)) continue;
           addedKeys.add(key);
           const list = gains.get(key);
-          if (list === undefined) gains.set(key, [jobBase]);
-          else list.push(jobBase);
+          const gain = { step, job, jobBase };
+          if (list === undefined) gains.set(key, [gain]);
+          else list.push(gain);
         }
       }
     }
@@ -197,11 +264,11 @@ function describe(file: DiffFile, baseCopy: WorkflowCopy | null, headCopy: Workf
   // that run it minus the number of base steps: the multiset count. Each gain makes up one loss of the same key, a loss in
   // the gain's own job first; a gain left over is a net addition.
   const netAddedKeys = new Set<string>();
-  const madeUp = new Map<WorkflowStep, Set<string>>();
-  const makeUp = (step: WorkflowStep, key: string) => {
+  const madeUp = new Map<WorkflowStep, Map<string, HeadRun>>();
+  const makeUp = (step: WorkflowStep, key: string, by: HeadRun) => {
     const keys = madeUp.get(step);
-    if (keys === undefined) madeUp.set(step, new Set([key]));
-    else keys.add(key);
+    if (keys === undefined) madeUp.set(step, new Map([[key, by]]));
+    else keys.set(key, by);
   };
   for (const [key, gained] of gains) {
     const lost = losses.get(key) ?? [];
@@ -212,26 +279,28 @@ function describe(file: DiffFile, baseCopy: WorkflowCopy | null, headCopy: Workf
       if (queue === undefined) byJob.set(loss.job, { at: [at], next: 0 });
       else queue.at.push(at);
     }
-    let spare = 0;
-    for (const job of gained) {
-      const queue = job === undefined ? undefined : byJob.get(job);
+    const spare: HeadRun[] = [];
+    for (const gain of gained) {
+      const queue = gain.jobBase === undefined ? undefined : byJob.get(gain.jobBase);
       if (queue === undefined || queue.next >= queue.at.length) {
-        spare += 1;
+        spare.push(gain);
         continue;
       }
       const at = queue.at[queue.next] as number;
       queue.next += 1;
       taken[at] = true;
-      makeUp((lost[at] as { step: WorkflowStep }).step, key);
+      makeUp((lost[at] as { step: WorkflowStep }).step, key, gain);
     }
-    for (let at = 0; at < lost.length && spare > 0; at++) {
+    let used = 0;
+    for (let at = 0; at < lost.length && used < spare.length; at++) {
       if (taken[at]) continue;
-      spare -= 1;
-      makeUp((lost[at] as { step: WorkflowStep }).step, key);
+      makeUp((lost[at] as { step: WorkflowStep }).step, key, spare[used] as HeadRun);
+      used += 1;
     }
-    if (spare > 0) netAddedKeys.add(key);
+    if (used < spare.length) netAddedKeys.add(key);
   }
-  return { file, base, head, pairing, sameSettings, addedKeys, removedKeys, netAddedKeys, madeUp, keyed };
+  const copies = baseCopy === null || headCopy === null ? null : { base: baseCopy, head: headCopy };
+  return { file, base, head, pairing, sameSettings, addedKeys, removedKeys, netAddedKeys, madeUp, copies, keyed };
 }
 
 const TRIGGERS: readonly string[] = ["pull_request", "pull_request_target"];
@@ -258,9 +327,9 @@ function gainsOf(own: ReadonlyMap<string, WorkflowKey>, before: ReadonlyMap<stri
     return had !== undefined && had.value === key.value ? null : key.line;
   };
   return {
-    continueOnError: gained("continue-on-error", (value) => value === "true"),
+    continueOnError: gained("continue-on-error", isTrueValue),
     condition: gained("if", (value) => DISABLING_IF.test(ifExpressionWhole(value))),
-    timeout: gained("timeout-minutes", (value) => /^\d+$/.test(value) && Number(value) <= 1),
+    timeout: gained("timeout-minutes", isTinyTimeout),
   };
 }
 
@@ -289,7 +358,7 @@ function neuteredBlockLines(file: DiffFile): { base: Set<number>; head: Set<numb
   const neuters = (entry: DiffLineText): boolean => {
     const kv = keyValue(entry.text);
     if (kv === null || removedPairs.has(`${kv.key}:${kv.value}`)) return false;
-    if (kv.key === "continue-on-error") return kv.value === "true";
+    if (kv.key === "continue-on-error") return isTrueValue(kv.value);
     return kv.key === "if" && DISABLING_IF.test(ifExpressionWhole(kv.value));
   };
   const base = new Set<number>();
@@ -354,11 +423,16 @@ export function judgeParsed(
   const emit = (severity: "block" | "warn", line: number, detail: string) =>
     signals.push({ id: "TI11", severity, path: file.path, line, detail });
 
-  const own = pool.excusing.has(file.path) ? null : workflow.netAddedKeys;
-  const ownByBase = own === null ? new Map<string, string[][]>() : byBaseOf(own);
-  const ownCoverage = own === null ? new Map<string, CoverageCandidate[]>() : coverageByBaseOf(own);
-  const kept = (key: string) =>
-    keptBy(key, pool.keptKeys, pool.keptByBase) || (own !== null && keptBy(key, own, ownByBase));
+  const excusing = pool.excusing.has(file.path);
+  /** `classifyKey` over the pool and, for a file that keeps only its own steps, over its own additions. */
+  const verdictOver = (sets: KeptSets, own: KeptSets) => (key: string) =>
+    classifyKey(
+      key,
+      (other) => keptBy(other, sets.keptKeys, sets.keptByBase) || keptBy(other, own.keptKeys, own.keptByBase),
+      [sets.keptCoverage, own.keptCoverage],
+    );
+  const verdictOfRun = verdictOver(pool, keptSets(new Set(excusing ? [] : netAddedRuns(workflow))));
+  const verdictOfWords = verdictOver(pool.words, keptSets(new Set(excusing ? [] : netAddedWords(workflow))));
   const cut = file.textTruncated === true || file.textLineCut === true;
 
   const headJobOf = (job: WorkflowJob): WorkflowJob | undefined => pairing?.headJobOf.get(job);
@@ -407,6 +481,17 @@ export function judgeParsed(
   let removedStep: number | null = null;
   let changedCommand: number | null = null;
   let narrowedCommand: number | null = null;
+  /** Where each test command that still runs in this file ran, and the step that runs it or took it over. */
+  const kepts: KeptRun[] = [];
+  const seen = new Map<WorkflowStep, Set<string>>();
+  const keep = (key: string, baseStep: WorkflowStep, baseJob: WorkflowJob, by: HeadRun) => {
+    const keys = seen.get(baseStep) ?? new Set<string>();
+    seen.set(baseStep, keys);
+    // One step that runs a command twice is one run: its settings are the same for both.
+    if (keys.has(key)) return;
+    keys.add(key);
+    kepts.push({ key, baseStep, baseJob, headStep: by.step, headJob: by.job });
+  };
   if (base !== null) {
     for (const job of base.jobs.values()) {
       const jobHead = headJobOf(job);
@@ -417,15 +502,27 @@ export function judgeParsed(
         let lostLine: number | null = null;
         for (const entry of keyed(step).lines) {
           for (const key of entry.keys) {
-            if (had?.has(key) || madeUp?.has(key)) continue;
-            const verdict = classifyKey(key, kept, [pool.keptCoverage, ownCoverage]);
+            const words = unheldKey(key);
+            // A command that ran must still run, and its words must still be there: the words alone are what this rule
+            // compared before it read which lines run, so nothing it reported then is lost.
+            const stays = (one: string) => had?.has(one) === true || madeUp?.has(one) === true;
+            if (words === null) {
+              const by = madeUp?.get(key);
+              if (had?.has(key) && partner !== undefined && jobHead !== undefined) {
+                keep(key, step, job, { step: partner, job: jobHead });
+              } else if (by !== undefined) keep(key, step, job, by);
+              if (stays(key) && stays(heldKey(key))) continue;
+            } else if (stays(key)) continue;
+            const verdict = words === null ? verdictOfRun(key) : verdictOfWords(words);
             if (verdict === "narrowed") narrowedCommand = lowest(narrowedCommand, entry.line);
             else if (verdict === "lost") lostLine = lowest(lostLine, entry.line);
           }
         }
         if (lostLine === null) continue;
         if (partner === undefined || jobHead === undefined) removedStep = lowest(removedStep, lostLine);
-        else if (!respelledSameRun(step, partner, jobHead)) changedCommand = lowest(changedCommand, lostLine);
+        else if (respelledSameRun(step, partner, jobHead)) {
+          kepts.push({ key: null, baseStep: step, baseJob: job, headStep: partner, headJob: jobHead });
+        } else changedCommand = lowest(changedCommand, lostLine);
       }
     }
   }
@@ -490,6 +587,35 @@ export function judgeParsed(
         const ofStep = gainsOf(step.keys, pairing?.baseStepOf.get(step)?.keys);
         if (ofStep.continueOnError !== null && isNewStep(workflow, job, step, pool.lost)) ofStep.continueOnError = null;
         add(ofStep);
+      }
+    }
+    // A test command that still runs is followed to the step and job that run it now, whatever their ids and names: what
+    // those have and the ones that ran it before had not is gained (two job ids or two step names swapped, CORE-1607).
+    if (workflow.copies !== null) {
+      const headRuns = new Map<string, StepRun[]>();
+      for (const job of head.jobs.values()) {
+        for (const step of job.steps) {
+          for (const key of keyed(step).all) {
+            if (unheldKey(key) !== null) continue;
+            const list = headRuns.get(key);
+            if (list === undefined) headRuns.set(key, [{ step, job }]);
+            else list.push({ step, job });
+          }
+        }
+      }
+      const changes = settingChanges(workflow.copies.base, workflow.copies.head, kepts, headRuns);
+      const jobPairs = new Set<string>();
+      for (const { baseStep, baseJob, headStep, headJob } of changes.runs) {
+        const jobs = `${baseJob.id}\n${headJob.id}`;
+        if (!jobPairs.has(jobs)) add(gainsOf(headJob.keys, baseJob.keys));
+        jobPairs.add(jobs);
+        add(gainsOf(headStep.keys, baseStep.keys));
+      }
+      if (changes.run !== null) emit(mode, changes.run, SENTENCES.settings);
+      if (changes.place !== null) emit("warn", changes.place, SENTENCES.place);
+      // One finding for a condition: the sentence of a disabling one says more.
+      if (changes.condition !== null && gains.condition === null) {
+        emit("warn", changes.condition, SENTENCES.testCondition);
       }
     }
     if (shrunk !== null) emit("warn", shrunk, SENTENCES.matrix);

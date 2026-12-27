@@ -1,4 +1,6 @@
+import { readWorkflowLayout } from "../configChange/workflowLayout.js";
 import type { DiffFile, DiffLineText } from "../diff/unified.js";
+import { compileGlob } from "../glob.js";
 import type { TestIntegritySignal } from "../report.js";
 import type { TestSourceSide, TestSources } from "../testSources.js";
 import { byCodeUnit } from "../text.js";
@@ -6,17 +8,28 @@ import { filterIsTotal, type PathFilterKind } from "./filterTotality.js";
 import { isWorkflowFile } from "./signalFiles.js";
 import { runsTestCommand } from "./ti11.js";
 import {
+  type EventFilterKind,
   type PullRequestTrigger,
+  readWorkflowEventFilters,
   readWorkflowFilters,
+  type WorkflowEventFilters,
   type WorkflowFilters,
   type WorkflowPathFilter,
 } from "./workflowFilters.js";
 import { fallbackTokens } from "./workflowFilterTokens.js";
+import { flowItems, stripComment, unquote } from "./yamlLines.js";
 
 const READABLE =
   "A pull_request or pull_request_target path filter in a workflow that runs tests now matches every path, so the workflow no longer runs on pull requests.";
 const FALLBACK =
   "A workflow that could not be read in full gains a path filter or glob that may match every path, or loses a line of a pull request path filter, so it may no longer run on pull requests.";
+
+const TYPES =
+  "The pull request trigger of a workflow that runs tests no longer covers opened or updated pull requests, so the tests do not run on them.";
+const NO_FILE =
+  "A pull request path filter in a workflow that runs tests now matches no file of the repository, so the workflow no longer runs on pull requests.";
+const BRANCHES =
+  "A pull request branch filter in a workflow that runs tests now names no usual default branch, so the workflow may not run on pull requests.";
 
 const TRIGGERS: readonly PullRequestTrigger[] = ["pull_request", "pull_request_target"];
 const TOTAL_GLOBS: ReadonlySet<string> = new Set(["**", "**/*", "**/**"]);
@@ -54,13 +67,20 @@ const TOTAL_GLOBS: ReadonlySet<string> = new Set(["**", "**/*", "**/**"]);
  *
  * Comments are stripped and spaces before a key's colon are ignored, as GitHub reads them. The cost is linear in each
  * copy and in the diff.
+ *
+ * A workflow whose two copies are read in full and that gives none of these is asked three more questions, for each
+ * trigger both copies carry (`filterChange`, CORE-1607): whether its `types` lost `opened` or `synchronize`, whether a
+ * changed `paths` filter matches none of `repoFiles` (both the mode's severity), and whether a changed `branches` or
+ * `branches-ignore` filter leaves out every usual default branch (`warn`). The first that holds is the one signal.
  */
 export function detectTI11Filters(
   diff: readonly DiffFile[],
   mode: "block" | "warn",
   sources: TestSources | undefined,
+  repoFiles: readonly string[] = [],
 ): TestIntegritySignal[] {
   const signals: TestIntegritySignal[] = [];
+  const budget = { left: MAX_COMPARISONS };
   const head = indexSide(sources?.head);
   const base = indexSide(sources?.base);
   for (const file of diff) {
@@ -75,10 +95,30 @@ export function detectTI11Filters(
 
     if (headText !== undefined && headFilters !== null) {
       const line = readableLine(headFilters, baseFilters, added);
-      if (line !== null && (runsTests(headText) || (baseText !== undefined && runsTests(baseText)))) {
-        emit(line, READABLE);
+      const change =
+        line !== null || baseText === undefined || baseFilters === null
+          ? null
+          : filterChange(baseText, headText, baseFilters, headFilters, repoFiles, budget);
+      if (line === null && change === null) continue;
+      if (!runsTests(headText) && !(baseText !== undefined && runsTests(baseText))) continue;
+      if (line !== null) emit(line, READABLE);
+      else if (change !== null) {
+        const severity = change.detail === BRANCHES ? "warn" : mode;
+        signals.push({ id: "TI11", severity, path: file.path, line: change.line, detail: change.detail });
       }
       continue;
+    }
+
+    // A trigger written as a flow mapping is a shape the reader refuses; its `types` are read from the added line.
+    if (headText !== undefined && baseText !== undefined && (runsTests(headText) || runsTests(baseText))) {
+      const closed = added.find((entry) => {
+        const flow = flowTypes(entry.text);
+        return flow !== null && losesDefault(flow.types) && ranByDefault(flow.trigger, baseText, file);
+      });
+      if (closed !== undefined) {
+        emit(closed.line, TYPES);
+        continue;
+      }
     }
 
     const hit = fallbackHit(added);
@@ -145,6 +185,148 @@ function readableLine(
     }
   }
   return lowest;
+}
+
+/** What a pull request trigger without `types` runs on, of the types that open or update a pull request. */
+const DEFAULT_TYPES: readonly string[] = ["opened", "synchronize"];
+
+const FLOW_TYPES =
+  /(?<![\w-])(pull_request(?:_target)?)["']?\s*:\s*\{[^{}]{0,200}?(?<![\w-])types["']?\s*:\s*(\[[^\]]{0,200}\]|["']?\w+["']?)/;
+
+/** The pull request trigger and the `types` of a one-line flow mapping, or null. */
+function flowTypes(line: string): { trigger: string; types: string[] } | null {
+  const [, trigger, types] = FLOW_TYPES.exec(stripComment(line)) ?? [];
+  return trigger === undefined || types === undefined ? null : { trigger, types: flowItems(types) ?? [unquote(types)] };
+}
+
+const losesDefault = (types: readonly string[]): boolean => DEFAULT_TYPES.some((type) => !types.includes(type));
+
+/** Whether a trigger was in the merge-base copy and ran on opened and updated pull requests there. */
+function ranByDefault(trigger: string, baseText: string, file: DiffFile): boolean {
+  const filters = readWorkflowEventFilters(baseText);
+  if (filters !== null) {
+    const events = readWorkflowLayout(baseText, { wholeLines: true })?.events ?? [];
+    if (!events.some((event) => event.name === trigger)) return false;
+    const types = filters[trigger as PullRequestTrigger].filter((filter) => filter.kind === "types").at(-1);
+    return types === undefined || (types.entries !== null && !losesDefault(types.entries));
+  }
+  // A flow mapping there too: the removed lines say what the trigger was.
+  const named = new RegExp(`(?<![\\w-])${trigger}(?![\\w-])`);
+  return (file.hunks ?? []).some((hunk) =>
+    hunk.removed.some((old) => {
+      const flow = flowTypes(old.text);
+      return named.test(stripComment(old.text)) && (flow?.trigger !== trigger || !losesDefault(flow.types));
+    }),
+  );
+}
+
+const USUAL_BRANCHES: ReadonlySet<string> = new Set(["main", "master", "develop", "dev", "trunk"]);
+
+/** Whether a branch pattern may name a usual default branch: one of them, or a pattern with a wildcard or expression. */
+const mayBeDefault = (entry: string) => USUAL_BRANCHES.has(entry) || /[*?+[$]/.test(entry);
+
+/** The characters of patterns times files one call compares: ten patterns of 20 characters over 50,000 files. */
+const MAX_COMPARISONS = 10_000_000;
+
+const sameEntries = (a: readonly string[] | undefined, b: readonly string[]) =>
+  a !== undefined && a.length === b.length && a.every((entry, index) => entry === b[index]);
+
+/**
+ * Whether a `paths` filter lets some file of the repository through: the last pattern that matches a file decides, as on
+ * GitHub. A pattern with `?`, `+`, a bracket or a `**` that is no whole segment (`**.ts` crosses folders there), which
+ * GitHub reads in its own way, counts as matching, and so does a filter past `budget`, the characters of
+ * patterns times files that one call compares.
+ */
+function matchesSomeFile(entries: readonly string[], repoFiles: readonly string[], budget: { left: number }): boolean {
+  budget.left -= entries.reduce((sum, entry) => sum + entry.length, 0) * repoFiles.length;
+  if (budget.left < 0) return true;
+  if (entries.some((entry) => /[?+[\]]|[^/!]\*\*|\*\*[^/]/.test(entry))) return true;
+  const patterns = entries.map((entry) =>
+    entry.startsWith("!") ? { out: true, test: compileGlob(entry.slice(1)) } : { out: false, test: compileGlob(entry) },
+  );
+  return repoFiles.some((path) => {
+    for (let at = patterns.length - 1; at >= 0; at--) {
+      const pattern = patterns[at] as (typeof patterns)[number];
+      if (pattern.test(path)) return !pattern.out;
+    }
+    return false;
+  });
+}
+
+/** Whether the entries of a `branches` or `branches-ignore` filter leave out every usual default branch. */
+const hidesDefault = (kind: "branches" | "branches-ignore", entries: readonly string[]): boolean =>
+  kind === "branches"
+    ? !entries.some((entry) => !entry.startsWith("!") && mayBeDefault(entry))
+    : entries.some((entry) => mayBeDefault(entry) && /^(?:\*{1,2}|\w+)$/.test(entry));
+
+const lastFilter = (filters: WorkflowEventFilters, trigger: PullRequestTrigger, kind: EventFilterKind) =>
+  filters[trigger].filter((filter) => filter.kind === kind).at(-1);
+
+/**
+ * Whether the `pull_request` trigger of a copy starts the workflow on every opened and updated pull request to a usual
+ * default branch: no path filter, no `types` without one of the two, no branch filter that leaves those branches out. A
+ * filter that is not read counts as one that does.
+ */
+function pullRequestCovers(text: string, paths: WorkflowFilters, filters: WorkflowEventFilters): boolean {
+  const events = readWorkflowLayout(text, { wholeLines: true })?.events ?? [];
+  if (!events.some((event) => event.name === "pull_request") || paths.pull_request.length > 0) return false;
+  const types = lastFilter(filters, "pull_request", "types");
+  if (types !== undefined && (types.entries === null || losesDefault(types.entries))) return false;
+  return (["branches", "branches-ignore"] as const).every((kind) => {
+    const filter = lastFilter(filters, "pull_request", kind);
+    return filter === undefined || (filter.entries !== null && !hidesDefault(kind, filter.entries));
+  });
+}
+
+/**
+ * The first way a filter of a pull request trigger both copies carry now keeps the workflow from running, or null. A
+ * `pull_request_target` beside a `pull_request` that covers every pull request is not asked: the tests still run on them.
+ * The other way round is, because `pull_request_target` runs the workflow of the base branch, not the pull request's.
+ */
+function filterChange(
+  baseText: string,
+  headText: string,
+  basePaths: WorkflowFilters,
+  headPaths: WorkflowFilters,
+  repoFiles: readonly string[],
+  budget: { left: number },
+): { line: number; detail: string } | null {
+  const head = readWorkflowEventFilters(headText);
+  const base = readWorkflowEventFilters(baseText);
+  if (head === null || base === null) return null;
+  const events = readWorkflowLayout(baseText, { wholeLines: true })?.events ?? [];
+  const covered = pullRequestCovers(headText, headPaths, head);
+  const carried = TRIGGERS.filter(
+    (trigger) => events.some((event) => event.name === trigger) && !(covered && trigger === "pull_request_target"),
+  );
+
+  for (const trigger of carried) {
+    const now = lastFilter(head, trigger, "types");
+    const was = lastFilter(base, trigger, "types");
+    if (now === undefined || now.entries === null || was?.entries === null) continue;
+    const had = DEFAULT_TYPES.filter((type) => was === undefined || was.entries?.includes(type));
+    if (had.some((type) => !now.entries?.includes(type))) return { line: now.keyLine, detail: TYPES };
+  }
+  if (repoFiles.length > 0) {
+    for (const trigger of carried) {
+      const was = basePaths[trigger].filter((filter) => filter.kind === "paths");
+      for (const filter of headPaths[trigger]) {
+        if (filter.kind !== "paths" || was.some((old) => sameEntries(old.entries, filter.entries))) continue;
+        if (!matchesSomeFile(filter.entries, repoFiles, budget)) return { line: filter.keyLine, detail: NO_FILE };
+      }
+    }
+  }
+  for (const trigger of carried) {
+    for (const kind of ["branches", "branches-ignore"] as const) {
+      const now = lastFilter(head, trigger, kind);
+      const was = lastFilter(base, trigger, kind);
+      if (now === undefined || now.entries === null || was?.entries === null) continue;
+      if (sameEntries(was?.entries, now.entries)) continue;
+      if (kind === "branches" && now.entries.some((entry) => was?.entries?.includes(entry))) continue;
+      if (hidesDefault(kind, now.entries)) return { line: now.keyLine, detail: BRANCHES };
+    }
+  }
+  return null;
 }
 
 const isTotalValue = (value: string) =>
