@@ -41031,6 +41031,11 @@ var MAX_PATH_PATTERNS = 1e3;
 var MAX_PATTERN_CHARS = 1e3;
 var MAX_LOOKUP_CACHE = 1e4;
 var DRIVE_LETTER = /^[A-Za-z]:/;
+var NODE_BUILTIN_MODULES = new Set(
+  "assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib".split(
+    " "
+  )
+);
 function isAbsolutePath2(path) {
   return path.startsWith("/") || path.startsWith("\\") || DRIVE_LETTER.test(path);
 }
@@ -41142,9 +41147,11 @@ function parseTsPathAliases(text2) {
   const hasExtends = parsed.value.members.has("extends");
   const compilerOptions = parsed.value.members.get("compilerOptions");
   if (compilerOptions === void 0 || compilerOptions.value.type !== "object") return null;
-  const pathsMember = compilerOptions.value.members.get("paths");
-  if (pathsMember === void 0 || pathsMember.value.type !== "object") return null;
-  if (pathsMember.value.members.size > MAX_PATH_PATTERNS) return null;
+  const paths = compilerOptions.value.members.get("paths")?.value;
+  if (paths === void 0 && hasExtends) return null;
+  if (paths !== void 0 && paths.type !== "object") return null;
+  const patterns = paths?.members ?? /* @__PURE__ */ new Map();
+  if (patterns.size > MAX_PATH_PATTERNS) return null;
   const baseUrlMember = compilerOptions.value.members.get("baseUrl");
   let baseDir = "";
   if (baseUrlMember === void 0) {
@@ -41160,7 +41167,7 @@ function parseTsPathAliases(text2) {
   const exact = /* @__PURE__ */ new Map();
   const entries = [];
   let order = 0;
-  for (const [pattern, member2] of pathsMember.value.members) {
+  for (const [pattern, member2] of patterns) {
     if (pattern.length === 0 || pattern.length > MAX_PATTERN_CHARS) continue;
     const patternStar = pattern.indexOf("*");
     if (patternStar !== -1 && pattern.indexOf("*", patternStar + 1) !== -1) continue;
@@ -41183,13 +41190,15 @@ function parseTsPathAliases(text2) {
       });
     }
   }
-  if (exact.size === 0 && entries.length === 0) return null;
+  const bare = baseUrlMember !== void 0 && exact.size + entries.length === patterns.size;
+  if (exact.size + entries.length === 0 && !bare) return null;
   entries.sort((a, b) => b.prefix.length - a.prefix.length || a.order - b.order);
   const wildcards = entries.map(({ prefix, suffix, target }) => ({ prefix, suffix, target }));
   return {
     baseDir,
     exact,
     wildcards,
+    bare,
     ...wildcards.length === 0 ? {} : { index: buildWildcardIndex(wildcards) },
     cache: /* @__PURE__ */ new Map()
   };
@@ -41214,7 +41223,11 @@ function resolveAliasUncached(specifier, aliases) {
       substituted = star === -1 ? matchedEntry.target : `${matchedEntry.target.slice(0, star)}${matched2}${matchedEntry.target.slice(star + 1)}`;
     }
   }
-  if (substituted === void 0) return null;
+  if (substituted === void 0) {
+    if (!aliases.bare || /^([^/]*:|_(http|stream|tls)_)|\\/.test(specifier) || NODE_BUILTIN_MODULES.has(specifier))
+      return null;
+    substituted = specifier;
+  }
   const normalized = substituted.replaceAll("\\", "/");
   if (isAbsolutePath2(normalized)) return null;
   const path = joinRepoPath(aliases.baseDir, normalized);
@@ -41287,9 +41300,6 @@ function joinRelative(dir, specifier) {
   }
   return resolved.join("/");
 }
-function isRelativeSpecifier2(specifier) {
-  return specifier === "." || specifier === ".." || specifier.startsWith("./") || specifier.startsWith("../");
-}
 function extensionOf3(path) {
   const basename2 = path.slice(path.lastIndexOf("/") + 1);
   const dot = basename2.lastIndexOf(".");
@@ -41321,7 +41331,7 @@ function resolveRelativeModule(fromPath, specifier, lookup2) {
   return request2 === null ? null : resolveRepoPath(request2.path, request2.directory, lookup2);
 }
 function relativeRequest(fromPath, specifier) {
-  if (!isRelativeSpecifier2(specifier)) return null;
+  if (!isRelativeSpecifier(specifier)) return null;
   const dir = fromPath.slice(0, Math.max(0, fromPath.lastIndexOf("/")));
   const path = joinRelative(dir, specifier);
   if (path === null) return null;
@@ -52748,7 +52758,11 @@ function requestsOf(targets, keep) {
   const requests = [];
   for (const [target, mocks] of targets) {
     if (!keep(target)) continue;
-    for (const { request: request2 } of mocks) if (request2 !== null) requests.push(request2);
+    for (const { mock, request: request2, named } of mocks) {
+      if (request2 === null) continue;
+      const specifier = mock.specifier ?? "";
+      requests.push(named === null && !isRelativeSpecifier(specifier) ? `specifier:${specifier}` : request2);
+    }
   }
   return requests;
 }
@@ -52823,7 +52837,8 @@ ${to}`;
       if ((base.get(target) ?? []).some((m) => tookExport(m.named, path))) continue;
       let mock;
       for (const m of mocks) {
-        if (m.request !== null && (requests.has(m.request) || movedRequests.has(m.request))) continue;
+        const asked = m.request === null ? [] : [m.request, `specifier:${m.mock.specifier}`];
+        if (asked.some((request2) => requests.has(request2) || movedRequests.has(request2))) continue;
         if (mock === void 0 || m.mock.line < mock.line) mock = m.mock;
       }
       if (mock === void 0) continue;
