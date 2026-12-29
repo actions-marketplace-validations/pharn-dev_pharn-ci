@@ -21,7 +21,7 @@ export interface AgentPolicy {
   extraLogins: string[];
   /** The globs of the paths an agent PR may not change; distinct, sorted by code unit. */
   protectedPaths: string[];
-  /** The severity of rule P11, or null when the rule does not run (no protected path, or switched off). */
+  /** The severity of rule P11, or null when the rule does not run (no protected path). */
   severity: PolicyViolationSeverity | null;
   /** True when a `file:` policy the pull request may have edited could not be read at the merge base. */
   listsIncomplete: boolean;
@@ -32,9 +32,9 @@ export interface AgentPolicy {
   /** True when a policy file's `policy.rules.P11` asked for less than block and was not applied. */
   lowered: boolean;
   /**
-   * The size caps of rule P14 (`agents.max_files`, `agents.max_changed_lines`), each null when no policy sets it. An
-   * app policy's value as given; a `file:` policy's is the smaller of its head and merge-base values, so a pull request
-   * that edits the file can lower a cap but never raise or remove it.
+   * The size caps of rule P14 (`agents.max_files`, `agents.max_changed_lines`), each null when no policy sets it: the
+   * smaller of the policy file's head and merge-base values, so a pull request that edits the file can lower a cap but
+   * never raise or remove it.
    */
   maxFiles: number | null;
   maxChangedLines: number | null;
@@ -59,13 +59,12 @@ function tidy(...lists: (readonly unknown[] | undefined)[]): string[] {
 
 /**
  * The effective agent policy of a run: the labels, logins and protected paths of the org policy, and the severity of
- * rule P11. An app policy's lists are its own. A `file:` policy's lists are its head lists united with the ones the
- * merge base has (`from.base`), whether or not the pull request edits the file, so an edit cannot remove an entry; a
- * base that cannot be read, with an edited or unknown policy file, makes the lists incomplete. P14's caps follow the
- * same base: the smaller of the head and base value of each, a cap set on either side applying. A policy that
- * `applyPolicy` already united with the base copy (`policy.copies`) holds those unions in its document, so reading the
- * base again here gives the same lists and caps; the P11 mode and rule records read the head copy. Pure: nothing is read
- * but the arguments.
+ * rule P11. The lists are the policy file's head lists united with the ones the merge base has (`from.base`), whether
+ * or not the pull request edits the file, so an edit cannot remove an entry; a base that cannot be read, with an edited
+ * or unknown policy file, makes the lists incomplete. P14's caps follow the same base: the smaller of the head and base
+ * value of each, a cap set on either side applying. A policy that `applyPolicy` already united with the base copy
+ * (`policy.copies`) holds those unions in its document, so reading the base again here gives the same lists and caps;
+ * the P11 mode and rule records read the head copy. Pure: nothing is read but the arguments.
  */
 export function agentPolicyOf(
   policy: ResolvedPolicy | undefined,
@@ -83,25 +82,17 @@ export function agentPolicyOf(
     maxFiles: null,
     maxChangedLines: null,
   };
-  if (policy === undefined || policy.source === "none" || policy.document === null || policy.document === undefined) {
-    return empty;
-  }
+  if (policy === undefined || policy.source === "none" || policy.document === null) return empty;
   const head = policy.document.agents;
-  let policyFileEdited: boolean | "unknown" = false;
-  let baseAgents: PolicyDocument["agents"];
-  let listsIncomplete = false;
-  if (policy.source === "file") {
-    if (from.diff === null) policyFileEdited = "unknown";
-    else {
-      policyFileEdited = from.diff.some((entry) => entry.path === policy.path || entry.oldPath === policy.path);
-    }
-    if (from.base !== undefined && from.base.kind === "document") baseAgents = from.base.document.agents;
-    listsIncomplete = (from.base === undefined || from.base.kind === "unreadable") && policyFileEdited !== false;
-  }
+  const policyFileEdited: boolean | "unknown" =
+    from.diff === null
+      ? "unknown"
+      : from.diff.some((entry) => entry.path === policy.path || entry.oldPath === policy.path);
+  const baseAgents = from.base?.kind === "document" ? from.base.document.agents : undefined;
+  const listsIncomplete = (from.base === undefined || from.base.kind === "unreadable") && policyFileEdited !== false;
   const labels = tidy(head?.labels, baseAgents?.labels);
   const extraLogins = tidy(head?.extra_logins, baseAgents?.extra_logins);
   const protectedPaths = tidy(head?.protected_paths, baseAgents?.protected_paths);
-  // P14's caps: `baseAgents` is only ever set for a `file:` policy, so an app policy's values apply as given.
   const maxFiles = smallestCap(head?.max_files, baseAgents?.max_files);
   const maxChangedLines = smallestCap(head?.max_changed_lines, baseAgents?.max_changed_lines);
   if (protectedPaths.length === 0) {
