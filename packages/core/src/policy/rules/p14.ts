@@ -1,11 +1,10 @@
 import type { DiffFile } from "../../diff/unified.js";
 import { compileGlob } from "../../glob.js";
 import { byCodeUnit, replaceUnsafeChars } from "../../text.js";
-import { resolveSeverity } from "./severity.js";
 import type { PolicyRuleInput, RuleFinding } from "./types.js";
 
 /**
- * The generated files rule P14 never counts, as globs in the syntax of `coverage.exclude` matched against a diff path:
+ * The generated files rule P14 does not count, as globs in the syntax of `coverage.exclude` matched against a diff path:
  * the lockfiles of the common package managers by name in any directory, snapshot files (anything under a
  * `__snapshots__` directory, and any `.snap` file) and files named `*.generated.*`. A file outside this list counts
  * unless the run's `coverage.exclude` patterns match it.
@@ -92,37 +91,39 @@ function areaList(areas: readonly string[]): string {
 }
 
 /**
- * P14, agent PR size cap. Runs only for an agent PR (a person's pull request is never subject to it) under an app or
- * file policy whose P14 severity is not off and whose effective `agents.max_files` or `agents.max_changed_lines` is set
- * (`agentPolicy`; there is no default cap). One path-less finding per exceeded cap: a count equal to the cap passes.
- * The detail names the count, the cap and the top-level directories of the counted files, never file text. Generated
- * files do not count, nor do paths the run's `coverage.exclude` matches, except when the pull request edits the config
- * in use or a workflow (the inputs of its own grade) and the exclusions are not an app policy's: then a pull request
- * could exclude its own files, so every file counts. A missing diff is one path-less finding (fail closed), and so is an
- * edited policy file that could not be read at the merge base. Each finding's `fallback` is block; `evaluate.ts`
- * applies `policy.rules.P14`.
+ * Whether a policy rule may leave out the paths the run's `coverage.exclude` matches (P14, P15): not when the pull
+ * request edits the config in use or a workflow (the inputs of its own grade, by its path or a rename's old path), since
+ * it could then exclude its own files.
+ */
+export function exclusionsApply(diff: readonly DiffFile[], configPath: string | null): boolean {
+  const gradeInputEdited = (path: string) =>
+    (configPath !== null && path === configPath) || path.startsWith(WORKFLOWS_DIR);
+  return !diff.some((entry) => gradeInputEdited(entry.path) || gradeInputEdited(entry.oldPath));
+}
+
+/**
+ * P14, agent PR size cap. Runs only for an agent PR (a person's pull request is never subject to it) under a policy whose
+ * effective `agents.max_files` or `agents.max_changed_lines` is set (`agentPolicy`). One path-less finding per exceeded
+ * cap: a count equal to the cap passes. The detail names the count, the cap and the top-level directories of the counted
+ * files, never file text. Generated files do not count, nor do paths the run's `coverage.exclude` matches, except when
+ * the pull request edits the config in use or a workflow (the inputs of its own grade): then it could exclude its own
+ * files, so every file counts. A missing diff is one path-less finding (fail closed), and so is an edited policy file
+ * that could not be read at the merge base. Each finding's `fallback` is block; `evaluate.ts` applies `policy.rules.P14`.
  */
 export function detectP14(input: PolicyRuleInput): RuleFinding[] {
   const { policy, agentPolicy, agentPr } = input;
-  const document = policy.document;
-  if ((policy.source !== "app" && policy.source !== "file") || document === null || document === undefined) return [];
-  if (agentPolicy === undefined) return [];
+  if (policy.source !== "file" || policy.document === null || agentPolicy === undefined) return [];
   const { maxFiles, maxChangedLines } = agentPolicy;
   if (maxFiles === null && maxChangedLines === null) return [];
   if (agentPr?.isAgentPr !== true) return [];
-  if (resolveSeverity(policy, "P14", "block").severity === null) return [];
   const finding = (detail: string): RuleFinding => ({ id: "P14", fallback: "block", path: null, line: null, detail });
   if (input.diff === null) return [finding(P14_DIFF_UNAVAILABLE_DETAIL)];
 
-  const gradeInputEdited = (path: string) =>
-    (input.configPath !== null && path === input.configPath) || path.startsWith(WORKFLOWS_DIR);
-  const editsGradeInputs = input.diff.some((entry) => gradeInputEdited(entry.path) || gradeInputEdited(entry.oldPath));
-  const appExclusions = policy.source === "app" && document.coverage?.exclude !== undefined;
-  const patterns = editsGradeInputs && !appExclusions ? [] : (input.coverageExclude ?? []);
+  const findings: RuleFinding[] = [];
+  const patterns = exclusionsApply(input.diff, input.configPath) ? (input.coverageExclude ?? []) : [];
   const matchers = patterns.map((pattern) => compileGlob(pattern));
   const size = agentPrSize(input.diff, (path) => matchers.some((matches) => matches(path)));
 
-  const findings: RuleFinding[] = [];
   const areas = areaList(size.areas);
   if (maxFiles !== null && size.files > maxFiles) {
     findings.push(finding(`${P14_SIZE_PREFIX}${size.files} files (cap ${maxFiles}); split it by area: ${areas}`));

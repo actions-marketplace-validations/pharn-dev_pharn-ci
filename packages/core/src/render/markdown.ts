@@ -2,26 +2,31 @@ import { DEFAULT_ACCEPT_LABEL, GITHUB_LOGIN, isLiftableUnreadableError } from ".
 import { isBinaryDetail } from "../binaryDetails.js";
 import type { CoverageFormat } from "../coverage/types.js";
 import { messageFix } from "../fix/attach.js";
-import type { PolicyUnavailableReason } from "../policy/resolved.js";
+import { NO_SETUP_DETAIL } from "../policy/rules/p01.js";
 import {
   formatNumber,
   type Message,
+  type MessageLevel,
   type Report,
   type ReportFlaky,
   type ReportInjectionSignal,
   type ReportPolicyViolation,
+  type ReportSpecApproval,
+  type ReportSpecScope,
+  type ReportSpecScopeSignal,
+  type ReportSpecTestResults,
+  type ReportSpecTestSignal,
   type ReportStaleInstruction,
 } from "../report.js";
 import { summarizeAgentSetup } from "../setup/summary.js";
 import { testIntegritySignal } from "../signals/registry.js";
+import { CONTRACT_APPROVAL_LABEL } from "../spec/types.js";
 import { replaceUnsafeChars } from "../text.js";
 import { logoMarkup } from "./logo.js";
 
 export interface RenderMarkdownOptions {
   /** Maximum file rows per table; the rest are summarized. Keeps PR comments under GitHub's size limit. */
   maxRows?: number;
-  /** When true, a line before the footer says the Pharn GitHub App adds org policy, history and flaky detection. */
-  appHint?: boolean;
 }
 
 const VERDICT_ICON = { pass: "✅", warn: "⚠️", fail: "❌" } as const;
@@ -36,7 +41,7 @@ const MAX_UNCOVERED_RANGES = 20;
 const LEVEL_ICON = { info: "ℹ️", warn: "⚠️", error: "❌" } as const;
 /** Where the full file list lives when the diff coverage table is cut short. */
 const FULL_REPORT_NOTE =
-  "_Full list in report.json: the Action's `report-path` output, or `pharn-ci check --format json`._";
+  "_Full list in report.json: the Action's `report-path` output, or `pharn-guard check --format json`._";
 
 /** The accept label a report was made with: the configured name, or the default one. */
 function acceptLabelOf(report: Report): string {
@@ -66,9 +71,10 @@ const TI_CODE_PREFIX = "TEST_INTEGRITY_";
 
 /**
  * When a code's hint carries the accept-label clause: for a `TEST_INTEGRITY_<id>` code as the signal registry says
- * (always for the signals that block by default, only on a block finding for the ones that are `warn` unless an org
- * policy raises them), and only when it blocks for the two liftable messages. The label is read only when a finding
- * blocks, so the sentence is offered only where it counts.
+ * (on every finding, or only on a block finding, so a signal whose findings are `warn` in mode `warn` gets no clause
+ * there; every id has one, as the label lowers every block finding), and only when it blocks for the two liftable
+ * messages. The label is read only when a finding blocks, so the sentence is offered only where it counts. Any other
+ * code, the did-not-run error included, never carries it (`accept-clause.test.ts` holds this to `acceptLabel.ts`).
  */
 function acceptOf(code: string): "always" | "block" | undefined {
   if (LIFTABLE_CODES.has(code)) return "block";
@@ -290,27 +296,45 @@ function exerciseLines(report: Report, maxRows: number): string[] {
   return lines;
 }
 
-/** The reasons an org policy can be unavailable; only these words reach the Policy header. */
-const UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
-  "no-policy",
-  "installation_not_found",
-  "token_invalid",
-  "repo_not_in_installation",
-  "rate-limited",
-  "unexpected-status",
-  "timeout",
-  "network",
-  "response-too-large",
-  "invalid-response",
-  "no-oidc-token",
-  "no-repository",
-] satisfies readonly PolicyUnavailableReason[]);
-
 /** The rule messages of the org policy (`POLICY_P08`, `POLICY_P09`, ...). */
 const POLICY_RULE_MESSAGE_CODE = /^POLICY_P\d\d$/;
 
 /** Most violations listed in the Policy section; the rest are counted. */
 const MAX_POLICY_VIOLATIONS = 20;
+
+/**
+ * The violations the Policy section lists: blocks first, cut at MAX_POLICY_VIOLATIONS or `maxRows`. The 💬 Messages
+ * filter reads the same list, so a rule whose findings are all cut keeps its `POLICY_<id>` message there, and a P01
+ * message whose findings are cut is shown too (`p01MessageListed`).
+ */
+function listedPolicyViolations(report: Report, maxRows: number): ReportPolicyViolation[] {
+  return bySeverity(policyViolationsOf(report)).slice(0, Math.min(MAX_POLICY_VIOLATIONS, maxRows));
+}
+
+/** The message level of a policy violation's severity; `pending` and anything else have none. */
+const VIOLATION_LEVEL: Readonly<Record<string, MessageLevel>> = { block: "error", warn: "warn", info: "info" };
+
+/**
+ * Whether the Policy section already shows a setup message: one marked `rule: "P01"` (the org policy's own
+ * requirement), when the section lists every P01 finding of its kind at the message's level. The no-files finding
+ * stands for `NO_AGENT_SETUP_FILES`, the expected-tool findings for `AGENT_SETUP_EXPECTED_MISSING`, the split check()
+ * makes. An unmarked message reports the run's own settings and is never shown by the Policy section (CORE-1253); a
+ * P01 message whose finding is cut, or does not match it, is shown too.
+ */
+function p01MessageListed(m: Message, report: Report, listed: ReadonlySet<ReportPolicyViolation>): boolean {
+  if (m.rule !== "P01") return false;
+  const noFiles = m.code === "NO_AGENT_SETUP_FILES";
+  if (!noFiles && m.code !== "AGENT_SETUP_EXPECTED_MISSING") return false;
+  const findings = policyViolationsOf(report).filter(
+    (v) => v.id === "P01" && (v.detail === NO_SETUP_DETAIL) === noFiles,
+  );
+  return (
+    findings.length > 0 &&
+    findings.every(
+      (v) => listed.has(v) && Object.hasOwn(VIOLATION_LEVEL, v.severity) && VIOLATION_LEVEL[v.severity] === m.level,
+    )
+  );
+}
 
 const hasPolicy = (report: Report): boolean => typeof report.policy === "object" && report.policy !== null;
 
@@ -320,31 +344,11 @@ function policyViolationsOf(report: Report): ReportPolicyViolation[] {
   return Array.isArray(violations) ? (violations as ReportPolicyViolation[]) : [];
 }
 
-/** The header line of the Policy section: where the policy came from, in fixed words and a version number. */
-function policyHeader(report: Report, violations: readonly ReportPolicyViolation[]): string {
-  const policy = report.policy;
-  const source: unknown = policy?.source;
-  if (source === "app") {
-    const version = policy?.version;
-    return typeof version === "number" && Number.isSafeInteger(version) && version >= 1
-      ? `Org policy v${version}`
-      : "Org policy";
-  }
-  if (source === "input") return "Policy file — the pull request can edit this file, so it can only tighten the check";
-  if (source === "config") return "Policy from the check config";
-  if (source === "none") {
-    const unavailable = violations.find((v) => v.id === "P10");
-    if (unavailable !== undefined) {
-      const reason =
-        typeof unavailable.detail === "string"
-          ? /^org policy could not be read \(([a-z_-]+)\)$/.exec(unavailable.detail)?.[1]
-          : undefined;
-      return reason !== undefined && UNAVAILABLE_REASONS.has(reason)
-        ? `Org policy unavailable (${reason})`
-        : "Org policy unavailable";
-    }
-  }
-  return "No org policy";
+/** The header line of the Policy section: where the policy came from, in fixed words. */
+function policyHeader(report: Report): string {
+  return report.policy?.source === "input"
+    ? "Policy file — the pull request can edit this file, so it can only tighten the check"
+    : "Org policy";
 }
 
 /** The hint under a policy violation, or undefined when its rule has none. */
@@ -352,7 +356,7 @@ function policyViolationHint(violation: ReportPolicyViolation, label: string): s
   const id = String(violation.id);
   if (id === "P01") {
     return hintFor(
-      violation.detail === "no agent setup files found" ? "NO_AGENT_SETUP_FILES" : "AGENT_SETUP_EXPECTED_MISSING",
+      violation.detail === NO_SETUP_DETAIL ? "NO_AGENT_SETUP_FILES" : "AGENT_SETUP_EXPECTED_MISSING",
       label,
     );
   }
@@ -361,20 +365,16 @@ function policyViolationHint(violation: ReportPolicyViolation, label: string): s
 }
 
 /**
- * The Policy section after the Test integrity section: where the policy came from, the unavailable text when there is
- * one, then each violation (blocks first) with its hint, and the ignored-settings line.
+ * The Policy section after the Test integrity section: where the policy came from, then each violation (blocks first) with
+ * its hint, and the ignored-settings line.
  */
 function policyLines(report: Report, maxRows: number): string[] {
   const label = acceptLabelOf(report);
   const violations = policyViolationsOf(report);
-  const lines: string[] = ["### 📜 Policy", "", policyHeader(report, violations)];
-  const unavailable = report.messages.find((m) => m.code === "POLICY_UNAVAILABLE");
-  if (unavailable !== undefined) lines.push("", inlineText(unavailable.text));
-  lines.push("");
-  if (violations.length === 0) {
-    if (report.policy?.source !== "none") lines.push("No policy violations.", "");
-  } else {
-    const listed = bySeverity(violations).slice(0, Math.min(MAX_POLICY_VIOLATIONS, maxRows));
+  const lines: string[] = ["### 📜 Policy", "", policyHeader(report), ""];
+  if (violations.length === 0) lines.push("No policy violations.", "");
+  else {
+    const listed = listedPolicyViolations(report, maxRows);
     const violationLines = (violation: ReportPolicyViolation) => {
       const icon = SEVERITY_ICON[violation.severity as keyof typeof SEVERITY_ICON] ?? LEVEL_ICON.info;
       const id = inlineText(String(violation.id));
@@ -448,8 +448,9 @@ function staleFindingsOf(report: Report): ReportStaleInstruction[] {
 }
 
 /**
- * The Instructions section: each stale-instruction finding (all warnings) as the id, `path:line` and fixed words with
- * the token as a code span, then one hint per id found. Nothing but the report's paths, numbers and tokens.
+ * The Instructions section: each stale-instruction finding (all warnings; an instruction file or the hook commands of an
+ * agent settings file) as the id, `path:line` and fixed words with the token as a code span, then one hint per id
+ * found. Nothing but the report's paths, numbers and tokens.
  */
 function staleLines(report: Report, maxRows: number): string[] {
   const findings = staleFindingsOf(report);
@@ -544,34 +545,295 @@ function flakyOf(report: Report): ReportFlaky | null {
   const flaky: unknown = report.flaky;
   if (typeof flaky !== "object" || flaky === null) return null;
   const f = flaky as ReportFlaky;
-  const counts = [f.testCount, f.failed, f.quarantinedFailures, f.unquarantinedFailures];
-  if (!counts.every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
-  if (!Array.isArray(f.quarantined) || !f.quarantined.every((id) => typeof id === "string")) return null;
+  if (![f.testCount, f.failed].every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
+  if (f.unquarantined !== undefined) {
+    if (!Array.isArray(f.unquarantined) || !f.unquarantined.every((id) => typeof id === "string")) return null;
+  }
   return f;
 }
 
+const SPEC_SOURCE_WORDS = {
+  description: "the pull request description",
+  file: "the file the caller named",
+} as const;
+
+const TASK_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Why the tests of the criteria were not looked up. */
+const SPEC_NOT_CHECKED_WORDS = {
+  "no-tests": "no criterion names a test",
+  "no-junit": "no JUnit paths were given",
+  "no-results": "no JUnit XML file could be used",
+} as const;
+
+const SPEC_RESULT_WORDS = {
+  missing: "not in the JUnit results",
+  failed: "failed",
+  skipped: "skipped",
+} as const;
+
+/** Why the changed paths were not compared with the contract. */
+const SPEC_SCOPE_NOT_CHECKED_WORDS = {
+  "no-scope": "the contract names no allowed and no protected paths",
+  "no-diff": "the diff is unavailable",
+} as const;
+
+const SPEC_RULE_WORDS = { "outside-allowed": "not in the allowed paths", protected: "protected" } as const;
+
+/** The entries of `spec.signals` with a known severity; a hand-built report is untrusted, so anything else is left out. */
+function specSignalsOf(report: Report): Record<string, unknown>[] {
+  return shownSignals(report.spec?.signals);
+}
+
+/** The entries of a findings list whose severity this code knows; none for anything but a list. */
+function shownSignals(signals: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(signals)) return [];
+  return (signals as unknown[]).filter(
+    (s): s is Record<string, unknown> =>
+      typeof s === "object" &&
+      s !== null &&
+      Object.hasOwn(SEVERITY_ICON, String((s as { severity?: unknown }).severity)),
+  );
+}
+
+/** The report's SC02 findings this code knows. */
+function specTestSignals(report: Report): ReportSpecTestSignal[] {
+  return specSignalsOf(report).filter(
+    (s) =>
+      s.id === "SC02" &&
+      typeof s.criterion === "string" &&
+      typeof s.test === "string" &&
+      Object.hasOwn(SPEC_RESULT_WORDS, String(s.result)),
+  ) as unknown as ReportSpecTestSignal[];
+}
+
+/** The report's SC03 findings this code knows. */
+function specScopeSignals(report: Report): ReportSpecScopeSignal[] {
+  return knownScopeSignals(specSignalsOf(report));
+}
+
+function knownScopeSignals(signals: readonly Record<string, unknown>[]): ReportSpecScopeSignal[] {
+  return signals.filter(
+    (s) => s.id === "SC03" && typeof s.path === "string" && Object.hasOwn(SPEC_RULE_WORDS, String(s.rule)),
+  ) as unknown as ReportSpecScopeSignal[];
+}
+
+/** The findings of one signal the Spec section lists: blocks first, cut at MAX_FINDINGS or `maxRows` (the Messages filter uses the same list). */
+function listedSpec<S extends ReportSpecTestSignal | ReportSpecScopeSignal>(
+  signals: readonly S[],
+  maxRows: number,
+): S[] {
+  return bySeverity(signals).slice(0, Math.min(MAX_FINDINGS, maxRows));
+}
+
+/** The line that counts findings the section does not list; nothing when it lists them all. */
+function moreFindings(more: number): string[] {
+  return more > 0
+    ? [`- _…and ${countOf(more, "more finding", "more findings")} (report.json lists at most 200)._`]
+    : [];
+}
+
+/** How many SC03 findings there are, listed in the report or not. */
+function scopeFindingCount(report: Report): number {
+  return count(report.spec?.scope?.outside) + count(report.spec?.scope?.protected);
+}
+
+/** The SC02 lines of the Spec section: the outcome in counts and fixed words, then the findings. */
+function specTestLines(report: Report, maxRows: number): string[] {
+  const results: unknown = report.spec?.testResults;
+  if (typeof results !== "object" || results === null) return [];
+  const { checked, reason, passed, notPassed, criteriaWithoutTests, incomplete, committedFiles } =
+    results as ReportSpecTestResults;
+  const label = acceptLabelOf(report);
+  const failing = count(notPassed);
+  const total = count(passed) + failing;
+  const lines: string[] = [];
+  if (checked === true && failing === 0) {
+    const tests = total === 1 ? "The test" : `All ${total} tests`;
+    lines.push(
+      incomplete === true
+        ? `${LEVEL_ICON.warn} ${tests} its criteria name passed in the JUnit results that were read.`
+        : `✅ ${tests} its criteria name ran and passed.`,
+    );
+  } else if (checked === true) {
+    lines.push(`${failing} of ${countOf(total, "test", "tests")} its criteria name did not run or did not pass:`, "");
+    const signals = specTestSignals(report);
+    const listed = listedSpec(signals, maxRows);
+    for (const { severity, criterion, test, result } of listed) {
+      lines.push(
+        `- ${SEVERITY_ICON[severity]} **SC02** ${code(criterion)} · ${code(test)}: ${SPEC_RESULT_WORDS[result as keyof typeof SPEC_RESULT_WORDS]}`,
+      );
+    }
+    // `signalsOmitted` counts both signals; the SC03 part is what its own counts say is missing.
+    const omittedPaths = Math.max(0, scopeFindingCount(report) - specScopeSignals(report).length);
+    const omitted = Math.max(0, count(report.spec?.signalsOmitted) - omittedPaths);
+    lines.push(...moreFindings(signals.length - listed.length + omitted));
+    if (listed.length > 0) lines.push("", `Hint: ${hintFor("TASK_CONTRACT_SC02", label)}`);
+  } else if (reason !== undefined && Object.hasOwn(SPEC_NOT_CHECKED_WORDS, reason)) {
+    lines.push(`Tests not checked: ${SPEC_NOT_CHECKED_WORDS[reason as keyof typeof SPEC_NOT_CHECKED_WORDS]}.`);
+    lines.push("", `Hint: ${hintFor("TASK_CONTRACT_TESTS_NOT_CHECKED", label)}`);
+  } else {
+    return [];
+  }
+  const notes: string[] = [];
+  const untested = count(criteriaWithoutTests);
+  if (untested > 0 && reason !== "no-tests") {
+    notes.push(
+      `${countOf(untested, "criterion names", "criteria name")} no test, so nothing is checked for ${untested === 1 ? "it" : "them"}.`,
+    );
+  }
+  if (incomplete === true) {
+    notes.push(
+      failing > 0
+        ? "Some JUnit results were not read, so a missing test may have run."
+        : "Some JUnit results were not read, so another run of these tests may have failed.",
+    );
+  }
+  const committed = count(committedFiles);
+  if (committed > 0) {
+    notes.push(
+      `${countOf(committed, "JUnit file is", "JUnit files are")} committed to the repository, so a pass in ${committed === 1 ? "it" : "them"} does not count: this run may not have written ${committed === 1 ? "it" : "them"}.`,
+    );
+  }
+  return [...lines, "", ...(notes.length === 0 ? [] : [notes.join(" "), ""])];
+}
+
+/** The SC03 lines of the Spec section: the outcome in counts and fixed words, then the paths outside the scope. */
+function specScopeLines(report: Report, maxRows: number): string[] {
+  const scope: unknown = report.spec?.scope;
+  if (typeof scope !== "object" || scope === null) return [];
+  const { checked, reason, paths, generated } = scope as ReportSpecScope;
+  const label = acceptLabelOf(report);
+  if (checked !== true) {
+    if (reason === undefined || !Object.hasOwn(SPEC_SCOPE_NOT_CHECKED_WORDS, reason)) return [];
+    const words = SPEC_SCOPE_NOT_CHECKED_WORDS[reason as keyof typeof SPEC_SCOPE_NOT_CHECKED_WORDS];
+    return [`Paths not checked: ${words}.`, "", `Hint: ${hintFor("TASK_CONTRACT_SCOPE_NOT_CHECKED", label)}`, ""];
+  }
+  const total = count(paths);
+  const skipped = count(generated);
+  // A protected path is a finding whatever its name, so these are only outside the allowed paths.
+  const skippedWords =
+    skipped === 1
+      ? "is a lockfile or generated file outside the allowed paths, which is no finding"
+      : "are lockfiles or generated files outside the allowed paths, which are no findings";
+  const found = scopeFindingCount(report);
+  if (found === 0) {
+    if (skipped > 0) {
+      return [
+        `✅ ${total - skipped} of ${countOf(total, "changed path is", "changed paths are")} inside its scope; ${skipped} ${skippedWords}.`,
+        "",
+      ];
+    }
+    if (total === 0) return ["✅ No path was changed, so none is outside its scope.", ""];
+    return [`✅ ${total === 1 ? "The changed path is" : `All ${total} changed paths are`} inside its scope.`, ""];
+  }
+  const listed = listedSpec(specScopeSignals(report), maxRows);
+  const lines = [`${found} of ${countOf(total, "changed path is", "changed paths are")} outside its scope:`, ""];
+  for (const { severity, path, rule } of listed) {
+    lines.push(`- ${SEVERITY_ICON[severity]} **SC03** ${code(path)}: ${SPEC_RULE_WORDS[rule]}`);
+  }
+  lines.push(...moreFindings(found - listed.length));
+  if (listed.length > 0) lines.push("", `Hint: ${hintFor("TASK_CONTRACT_SC03", label)}`);
+  lines.push("");
+  if (skipped > 0) lines.push(`${skipped} more ${skippedWords}.`, "");
+  return lines;
+}
+
+/** Who approved the contract, for an approval that stands; the messages say the rest. */
+function specApprovalLines(report: Report): string[] {
+  const approval: unknown = report.spec?.approval;
+  if (typeof approval !== "object" || approval === null) return [];
+  const { state, by } = approval as ReportSpecApproval;
+  if (state !== "stands" || typeof by !== "string" || !GITHUB_LOGIN.test(by)) return [];
+  return [`✅ ${code(by)} approved this contract with ${code(CONTRACT_APPROVAL_LABEL)}.`, ""];
+}
+
+/** The note for each signal whose `block` was applied as a warning, or would have been where nothing was checked. */
+function specLimitedLines(report: Report): string[] {
+  const tests = report.spec?.testResults;
+  const scope = report.spec?.scope;
+  const ids = [
+    ...(tests?.limitedBySource === true && (tests.checked !== true || count(tests.notPassed) > 0) ? ["SC02"] : []),
+    ...(scope?.limitedBySource === true && (scope.checked !== true || scopeFindingCount(report) > 0) ? ["SC03"] : []),
+  ];
+  if (ids.length === 0) return [];
+  return [
+    `The org policy sets ${ids.join(" and ")} to block, which applies only to a contract a reviewer approved.`,
+    "",
+  ];
+}
+
 /**
- * The Flaky section: the test and failure counts, how many failures the org's quarantine list covers, and the
- * quarantined ids that failed, collapsed. Test ids are untrusted text, so each is one code span.
+ * The Spec section: which task contract was read and from where, with counts, or that none was, who approved it, and
+ * what SC02 and SC03 found. Fixed words, counts, the task id, the approver's login, and the criterion and test ids and the
+ * paths of the findings, each as one code span; never a glob of the contract. A hand-built
+ * report is untrusted, so a `spec` this code does not know gives no section.
  */
-function flakyLines(report: Report, maxRows: number): string[] {
+function specLines(report: Report, maxRows: number): string[] {
+  const spec: unknown = report.spec;
+  if (typeof spec !== "object" || spec === null) return [];
+  const { source, taskId, reason, counts } = spec as NonNullable<Report["spec"]>;
+  const heading = ["### 📋 Spec", ""];
+  if (source === "none") {
+    const words =
+      reason === "no-block"
+        ? "No task contract block in the pull request description."
+        : reason === "no-pull-request"
+          ? "Not checked: this run is not for a pull request."
+          : "No task contract was read: see the messages below.";
+    return [...heading, `_${words}_`, ""];
+  }
+  if (!Object.hasOwn(SPEC_SOURCE_WORDS, source) || typeof taskId !== "string" || !TASK_ID.test(taskId)) return [];
+  const listed = [
+    countOf(count(counts?.criteria), "criterion", "criteria"),
+    countOf(count(counts?.tests), "test", "tests"),
+    countOf(count(counts?.allowedPaths), "allowed path", "allowed paths"),
+    countOf(count(counts?.protectedPaths), "protected path", "protected paths"),
+  ].join(", ");
+  const own = source === "file" ? "It is the caller's own statement." : "It is the author's own statement.";
+  return [
+    ...heading,
+    `Task contract ${code(taskId)} from ${SPEC_SOURCE_WORDS[source as keyof typeof SPEC_SOURCE_WORDS]}: ${listed}. ${own}`,
+    "",
+    ...specApprovalLines(report),
+    ...specTestLines(report, maxRows),
+    ...specScopeLines(report, maxRows),
+    ...specLimitedLines(report),
+  ];
+}
+
+/** Most failed tests the Flaky section lists; the rest are counted. */
+const FAILED_TEST_ROWS = 20;
+
+/**
+ * The Flaky section: the test and failure counts, and the failed tests (the first 20, collapsed). Test ids are untrusted
+ * text, so each is one code span.
+ */
+function flakyLines(report: Report): string[] {
   const flaky = flakyOf(report);
   if (flaky === null) return [];
   const tests = countOf(flaky.testCount, "test", "tests");
-  const failed =
-    flaky.failed === 0
-      ? "none failed"
-      : `${flaky.failed} failed · ${flaky.quarantinedFailures} of ${countOf(flaky.failed, "failure", "failures")} quarantined`;
+  const failed = flaky.failed === 0 ? "none failed" : `${flaky.failed} failed`;
   const lines: string[] = ["### 🧫 Flaky", "", `${tests} · ${failed}`, ""];
-  const ids = flaky.quarantined;
-  if (ids.length > 0) {
-    lines.push(`<details><summary>Quarantined failures (${ids.length})</summary>`, "");
-    for (const id of ids.slice(0, maxRows)) lines.push(`- ${code(id)}`);
-    if (ids.length > maxRows) lines.push(`- _…and ${ids.length - maxRows} more in report.json._`);
+  const open = flaky.unquarantined ?? [];
+  if (open.length > 0) {
+    // The report lists each failed test once and at most 200 of them, so the block can name fewer than failed.
+    const listed = countOf(open.length, "failed test", "failed tests");
+    const all = open.length === flaky.failed ? "" : ` listed, of ${countOf(flaky.failed, "failure", "failures")}`;
+    lines.push(`<details><summary>${listed}${all}</summary>`, "");
+    for (const id of open.slice(0, FAILED_TEST_ROWS)) lines.push(`- ${code(id)}`);
+    if (open.length > FAILED_TEST_ROWS) {
+      lines.push(`- _…and ${open.length - FAILED_TEST_ROWS} more not shown; report.json lists them._`);
+    }
     lines.push("", "</details>", "");
   }
   if (flaky.failed > 0) {
-    lines.push("_Test results never change the verdict: the test step fails the job for a failed test._", "");
+    lines.push(
+      report.spec?.testResults?.checked === true
+        ? "_A failed test changes the verdict only when a criterion of the task contract names it (SC02)._"
+        : "_Test results never change the verdict: the test step fails the job for a failed test._",
+      "",
+    );
   }
   return lines;
 }
@@ -676,7 +938,7 @@ export function renderMarkdown(report: Report, options: RenderMarkdownOptions = 
 
   const logo = logoMarkup();
   if (logo !== "") out.push(logo, "");
-  out.push(`## ${BRAND} pharn-ci · ${VERDICT_ICON[report.verdict]} ${VERDICT_LABEL[report.verdict]}`, "");
+  out.push(`## ${BRAND} Pharn Guard · ${VERDICT_ICON[report.verdict]} ${VERDICT_LABEL[report.verdict]}`, "");
   out.push(VERDICT_ALERT[report.verdict], `> **${VERDICT_LABEL[report.verdict]}** · ${overviewLine(report)}`, "");
   out.push(...summaryLines(report));
 
@@ -729,11 +991,13 @@ export function renderMarkdown(report: Report, options: RenderMarkdownOptions = 
   );
   out.push(...injectionLines(report));
   if (hasPolicy(report)) out.push(...policyLines(report, maxRows));
+  const spec = specLines(report, maxRows);
+  out.push(...spec);
   const stale = staleLines(report, maxRows);
   out.push(...stale);
   const dependencySection = hasDependencySection(report);
   if (dependencySection) out.push(...dependencyLines(report, maxRows));
-  const flaky = flakyLines(report, maxRows);
+  const flaky = flakyLines(report);
   out.push(...flaky);
 
   // Before the agent setup inventory: when the Action has to drop rows to fit a size limit, the
@@ -742,16 +1006,21 @@ export function renderMarkdown(report: Report, options: RenderMarkdownOptions = 
   // section lists that signal id; report.json and the job's verdict still carry it. Only the listed signals count: an
   // id whose findings were all cut keeps its message.
   const listedIds = new Set(listedSignals(report).map((s) => `TEST_INTEGRITY_${s.id}`));
-  // With a policy, the Policy section lists its findings, so the policy messages are left out here the same way (and
-  // the agent setup messages P01 raised, when the section lists a P01 finding).
-  const policyListsP01 = hasPolicy(report) && policyViolationsOf(report).some((v) => v.id === "P01");
-  const inPolicySection = (code: string): boolean =>
+  // With a policy, the Policy section prints the unavailable, settings and ignored lines whatever `maxRows`, so those
+  // messages are left out here. A rule message (`POLICY_P08`, ...) is left out only when the section lists a finding of
+  // its rule, as for the signals above: a rule whose findings were all cut (past the 20 the section lists, or to fit
+  // the comment) keeps its message. The section lists blocks first, so a rule with a finding listed has its strongest
+  // one listed, the one whose level check() gives the message. Of the agent setup messages only those marked
+  // `rule: "P01"` whose P01 findings the section lists at the same level are left out: the run's own setup messages
+  // always show, so the error that fails a run is never hidden behind a P01 warning (CORE-1253).
+  const listedViolations = new Set(hasPolicy(report) ? listedPolicyViolations(report, maxRows) : []);
+  const listedRuleCodes = new Set([...listedViolations].map((v) => `POLICY_${String(v.id)}`));
+  const inPolicySection = (m: Message): boolean =>
     hasPolicy(report) &&
-    (POLICY_RULE_MESSAGE_CODE.test(code) ||
-      code === "POLICY_UNAVAILABLE" ||
-      code === "POLICY_OVERRIDE_IGNORED" ||
-      code === "POLICY_SETTINGS_INVALID" ||
-      (policyListsP01 && (code === "NO_AGENT_SETUP_FILES" || code === "AGENT_SETUP_EXPECTED_MISSING")));
+    ((POLICY_RULE_MESSAGE_CODE.test(m.code) && listedRuleCodes.has(m.code)) ||
+      m.code === "POLICY_OVERRIDE_IGNORED" ||
+      m.code === "POLICY_SETTINGS_INVALID" ||
+      p01MessageListed(m, report, listedViolations));
   // The same for the prompt-injection signals the Content section lists.
   const listedInjectionIds = new Set(listedInjection(report).map((s) => `INJECTION_${s.id}`));
   // The Dependencies section lists its findings and its lookup and unread lines the same way.
@@ -763,14 +1032,23 @@ export function renderMarkdown(report: Report, options: RenderMarkdownOptions = 
     ((DEPENDENCY_MESSAGE_CODE.test(code) && listedDependencyCodes.has(code)) ||
       code === "DEPENDENCY_LOOKUP_UNAVAILABLE" ||
       code === "DEPENDENCY_CHECK_INCOMPLETE");
+  // The Spec section lists the findings of SC02 and SC03, or says why the tests or the paths were not checked. A
+  // not-checked error stays: only its text says that it fails the check. What it says of an approval always stays.
+  const scopeListed = listedSpec(specScopeSignals(report), maxRows).length > 0;
+  const inSpecSection = (m: Message): boolean =>
+    spec.length > 0 &&
+    ((m.code === "TASK_CONTRACT_SC02" && listedSpec(specTestSignals(report), maxRows).length > 0) ||
+      (m.code === "TASK_CONTRACT_SC03" && scopeListed) ||
+      ((m.code === "TASK_CONTRACT_TESTS_NOT_CHECKED" || m.code === "TASK_CONTRACT_SCOPE_NOT_CHECKED") &&
+        m.level !== "error"));
   const messages = report.messages.filter(
     (m) =>
       !(SIGNAL_MESSAGE_CODE.test(m.code) && listedIds.has(m.code)) &&
       !(INJECTION_MESSAGE_CODE.test(m.code) && listedInjectionIds.has(m.code)) &&
       !inDependencySection(m.code) &&
-      !inPolicySection(m.code) &&
+      !inPolicySection(m) &&
       !(stale.length > 0 && m.code.startsWith("SETUP_STALE_")) &&
-      !(flaky.length > 0 && m.code === "FLAKY_QUARANTINED_FAILURES") &&
+      !inSpecSection(m) &&
       !(m.code === "TEST_INTEGRITY_ACCEPTED" && acceptedShown(report)) &&
       !(m.code === "TESTS_NOT_EXERCISING_CHANGES" && exercisePaths(report) !== null),
   );
@@ -812,11 +1090,8 @@ export function renderMarkdown(report: Report, options: RenderMarkdownOptions = 
     format !== undefined && Object.hasOwn(COVERAGE_FORMAT_LABEL, format)
       ? ` · coverage format ${COVERAGE_FORMAT_LABEL[format]}`
       : "";
-  if (options.appHint === true) {
-    out.push("Install the Pharn GitHub App for org policy, history and flaky detection.", "");
-  }
   out.push("---", "");
-  out.push(`<sub>pharn-ci ${report.tool.version} · report schema v${report.schemaVersion}${formatNote}</sub>`);
+  out.push(`<sub>pharn-guard ${report.tool.version} · report schema v${report.schemaVersion}${formatNote}</sub>`);
   return `${out.join("\n")}\n`;
 }
 
@@ -920,7 +1195,7 @@ function summaryLines(report: Report): string[] {
 /** The Policy cell of the summary table: a fixed word or a count of violations. Fixed words and numbers. */
 function policyCell(report: Report): string {
   const violations = policyViolationsOf(report);
-  if (violations.length === 0) return report.policy?.source === "none" ? "no org policy" : "✅ none";
+  if (violations.length === 0) return "✅ none";
   const blocking = violations.filter((v) => v.severity === "block").length;
   const icon =
     blocking > 0 ? LEVEL_ICON.error : violations.some((v) => v.severity === "warn") ? LEVEL_ICON.warn : LEVEL_ICON.info;

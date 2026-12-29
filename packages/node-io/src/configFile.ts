@@ -8,19 +8,19 @@ import {
   isUnsafeTestSourcePath,
   type PharnConfig,
   parseConfig,
-} from "@pharn-ci/core";
+} from "@pharn-guard/core";
 import { batchCheck, batchRead, type GitBatchDeps } from "./gitBlobs.js";
 import { isUsableRevision } from "./policyFile.js";
 import type { RunRevisions } from "./revisions.js";
 
-/** The largest pharn-ci config read from git objects, in bytes, judged by the blob's size before it is read. */
+/** The largest Pharn Guard config read from git objects, in bytes, judged by the blob's size before it is read. */
 export const CONFIG_FILE_MAX_BYTES = 1_048_576;
 
 /** The git call the reader makes: bytes out for a call given stdin. */
 export type ConfigFileGitDeps = GitBatchDeps;
 
 /**
- * The pharn-ci config as it is at the merge base: its text, `absent` when no entry has that path there, or
+ * The Pharn Guard config as it is at the merge base: its text, `absent` when no entry has that path there, or
  * `unreadable` when it could not be read as a regular file of UTF-8 text.
  */
 export type ConfigFileBase = { kind: "text"; text: string } | { kind: "absent" } | { kind: "unreadable" };
@@ -44,8 +44,73 @@ function treeEntry(tree: Uint8Array, name: string, oidBytes: number): { mode: st
   return null;
 }
 
+/** What `cat-file --batch-check` printed for one `<revision>:<path>` line: null for `missing`. */
+type CheckedObject = { oid: string; object: { type: string; size: number } } | null | undefined;
+
 /**
- * The pharn-ci config at `path` as it is at the merge base of the run's base and HEAD, read from committed objects only,
+ * The tail both reads share: the file `name` in the folder's tree, which `object` says is a blob of at most 1 MiB, read
+ * as a regular file (the tree entry's mode, so no link is followed) and decoded as UTF-8.
+ */
+async function readRegularFile(
+  deps: ConfigFileGitDeps,
+  folderOid: string,
+  object: { oid: string; object: { type: string; size: number } },
+  name: string,
+): Promise<ConfigFileBase> {
+  const unreadable: ConfigFileBase = { kind: "unreadable" };
+  if (object.object.type !== "blob" || object.object.size > CONFIG_FILE_MAX_BYTES) return unreadable;
+  const trees = await batchRead(deps, [folderOid], "tree");
+  const tree = trees.get(folderOid);
+  if (tree === undefined) return unreadable;
+  const entry = treeEntry(tree, name, folderOid.length / 2);
+  // The tree's own entry decides: a symbolic link (120000) is never read as the file it names.
+  if (entry === null || !REGULAR_FILE_MODES.has(entry.mode) || entry.oid !== object.oid) return unreadable;
+
+  const contents = await batchRead(deps, [object.oid]);
+  const bytes = contents.get(object.oid);
+  if (bytes === undefined) return unreadable;
+  const text = decodeTestSourceText(bytes);
+  return text === null ? unreadable : { kind: "text", text };
+}
+
+/**
+ * The read at HEAD: one `cat-file --batch-check` asks for HEAD's root and every prefix of the path. A directory on the
+ * way that is present but not a tree (a link or a file) makes the copy `unreadable`. The first
+ * prefix reported missing is `absent` only when its parent tree, which has been read as a tree, is read and holds no entry
+ * of that name: a submodule entry, or an object the clone does not hold, is `unreadable`, never "no entry".
+ */
+async function readConfigAtHead(deps: ConfigFileGitDeps, head: string, path: string): Promise<ConfigFileBase> {
+  const unreadable: ConfigFileBase = { kind: "unreadable" };
+  const segments = path.split("/");
+  const prefixes = segments.map((_, at) => segments.slice(0, at + 1).join("/"));
+  const checked: CheckedObject[] = await batchCheck(deps, [
+    { oid: head, path: "" },
+    ...prefixes.map((prefix) => ({ oid: head, path: prefix })),
+  ]);
+  const root = checked[0];
+  if (root === null || root === undefined || root.object.type !== "tree") return unreadable;
+  for (let at = 1; at <= segments.length; at++) {
+    const found = checked[at];
+    const parent = checked[at - 1];
+    if (parent === null || parent === undefined) return unreadable;
+    if (found === null || found === undefined) {
+      const trees = await batchRead(deps, [parent.oid], "tree");
+      const tree = trees.get(parent.oid);
+      if (tree === undefined) return unreadable;
+      return treeEntry(tree, segments[at - 1] as string, parent.oid.length / 2) === null
+        ? { kind: "absent" }
+        : unreadable;
+    }
+    if (at < segments.length && found.object.type !== "tree") return unreadable;
+  }
+  const folder = checked[segments.length - 1];
+  const object = checked[segments.length];
+  if (folder === null || folder === undefined || object === null || object === undefined) return unreadable;
+  return readRegularFile(deps, folder.oid, object, segments[segments.length - 1] as string);
+}
+
+/**
+ * The Pharn Guard config at `path` as it is at the merge base of the run's base and HEAD, read from committed objects only,
  * never the working tree (CORE-95). The run's revisions find the commit (see `RunRevisions`); one
  * `cat-file --batch-check` asks for the merge base's tree, the directory that holds the file and the file itself; one
  * `cat-file --batch` reads that directory's tree, so the entry's mode is known; one more reads the blob. No symbolic link
@@ -54,10 +119,15 @@ function treeEntry(tree: Uint8Array, name: string, oidBytes: number): { mode: st
  * is a merge base that cannot be found (no common history, a shallow clone) or any git failure. A path with a control
  * character or a `.` or `..` segment, and a revision git could read as an option or a range, never reach git. This never
  * rejects and never returns error text; the text is not parsed here.
+ *
+ * With `at: "head"` the copy is read at HEAD, the commit the run's revisions resolved, with the same bounds (committed
+ * objects, no link followed, 1 MiB, UTF-8). It is stricter about what `absent` means: a link, a file or a submodule on the
+ * way to the path is `unreadable`, and the answer is `absent` only when a tree at HEAD that was read holds no entry of
+ * the next name, so a copy that could not be read is never taken for a deleted config.
  */
 export async function readConfigFileAt(
   deps: ConfigFileGitDeps,
-  options: { revisions: RunRevisions; path: string },
+  options: { revisions: RunRevisions; path: string; at?: "merge-base" | "head" },
 ): Promise<ConfigFileBase> {
   const unreadable: ConfigFileBase = { kind: "unreadable" };
   try {
@@ -65,6 +135,7 @@ export async function readConfigFileAt(
     if (isUnsafeTestSourcePath(path) || !isUsableRevision(revisions.base)) return unreadable;
     const resolved = await revisions.resolve();
     if ("unresolved" in resolved) return unreadable;
+    if (options.at === "head") return await readConfigAtHead(deps, resolved.head, path);
     const { mergeBase } = resolved;
 
     const slash = path.lastIndexOf("/");
@@ -79,27 +150,14 @@ export async function readConfigFileAt(
     // A directory on the way that is missing, or is a link or a file, holds no entry for the path.
     if (folder === null || folder === undefined || folder.object.type !== "tree") return { kind: "absent" };
     if (object === null || object === undefined) return { kind: "absent" };
-    if (object.object.type !== "blob" || object.object.size > CONFIG_FILE_MAX_BYTES) return unreadable;
-
-    const trees = await batchRead(deps, [folder.oid], "tree");
-    const tree = trees.get(folder.oid);
-    if (tree === undefined) return unreadable;
-    const entry = treeEntry(tree, name, folder.oid.length / 2);
-    // The tree's own entry decides: a symbolic link (120000) is never read as the file it names.
-    if (entry === null || !REGULAR_FILE_MODES.has(entry.mode) || entry.oid !== object.oid) return unreadable;
-
-    const contents = await batchRead(deps, [object.oid]);
-    const bytes = contents.get(object.oid);
-    if (bytes === undefined) return unreadable;
-    const text = decodeTestSourceText(bytes);
-    return text === null ? unreadable : { kind: "text", text };
+    return await readRegularFile(deps, folder.oid, object, name);
   } catch {
     return unreadable;
   }
 }
 
 /**
- * Which copy of the pharn-ci config in use a check runs with (CORE-95): the working tree's, the text of its copy at the
+ * Which copy of the Pharn Guard config in use a check runs with (CORE-95): the working tree's, the text of its copy at the
  * merge base (with its repo path, for error messages), none because the change adds it (`absent`), or none because the
  * copy at the merge base could not be read (`unreadable`).
  */
@@ -151,6 +209,21 @@ export interface ConfigInUse {
   config: PharnConfig;
   configSource?: ConfigSource;
   headConfigExclude?: string[];
+  /** The `coverage.exclude` patterns of the merge-base copy (`[]` for an added config); TI14 compares them with the head's. */
+  baseConfigExclude?: string[];
+  /**
+   * The text of the config at the merge base and the text the change leaves (the working tree's copy), only when the
+   * check runs with the merge-base copy and the head copy could be read (CORE-415). Core re-reads both to set the level of
+   * `CONFIG_CHANGED_IN_DIFF`; it never reaches a gate.
+   */
+  configCopies?: { base: string; head: string };
+  /**
+   * The config's committed copies at the merge base and at HEAD (CORE-426), `null` for a revision that has no entry at
+   * the path. Only TI14 reads them. The head side is HEAD's committed copy, read from git objects; `configCopies` holds
+   * the working tree's copy instead, so the two are not the same text. Set only when both sides are known: an unreadable
+   * copy, a run with no revisions and a working-tree run leave it out, and an unknown copy is never sent as `null`.
+   */
+  committedConfigCopies?: { base: string | null; head: string | null };
 }
 
 /**
@@ -179,7 +252,9 @@ export async function loadConfig(
  * with no diff, or a diff that leaves it alone, the working tree's copy is read as `loadConfig` reads it. A copy at the
  * merge base that cannot be read runs with none, and core says so; one that does not parse is a `ConfigError`. When the
  * check does not run with the working tree's copy, that copy's exclusions are kept for TI14 alone (`headConfigExclude`);
- * a copy that does not parse gives none.
+ * a copy that does not parse gives none. TI14 compares them with the merge-base copy's (`baseConfigExclude`, CORE-406):
+ * `[]` for a config the change adds, none for an unreadable base copy or the working tree's copy. TI14 also gets the two
+ * committed copies when both are known (`committedConfigCopies`, CORE-426).
  */
 export async function loadConfigInUse(
   deps: ConfigFileGitDeps & { readFile(path: string): Promise<string | null> },
@@ -198,14 +273,90 @@ export async function loadConfigInUse(
     repoRoot: location.repoRoot,
   });
   if (copy.source === "working-tree") return { config: await loadConfig(deps, location) };
-  const headConfigExclude = headExclusions(await deps.readFile(location.path));
+  const headText = await deps.readFile(location.path);
+  const headConfigExclude = headExclusions(headText);
   const head = headConfigExclude === undefined ? {} : { headConfigExclude };
+  // An added config has an empty base list; an unreadable base copy has none, so TI14 falls back to the diff lines.
+  if (copy.source === "absent") {
+    // The change adds the config: its base copy is "no entry", its head copy is read from HEAD's objects (CORE-426).
+    const path = configRepoPath(location.configPath, location.repoRoot);
+    const headCopy =
+      path === null || location.revisions === undefined
+        ? undefined
+        : await readConfigFileAt(deps, { revisions: location.revisions, path, at: "head" });
+    const committed = headCopy?.kind === "text" ? { committedConfigCopies: { base: null, head: headCopy.text } } : {};
+    return { config: {}, configSource: "absent", baseConfigExclude: [], ...head, ...committed };
+  }
   if (copy.source !== "merge-base") return { config: {}, configSource: copy.source, ...head };
+  let parsed: PharnConfig;
   try {
-    return { config: parseConfig(copy.text), configSource: "merge-base", ...head };
+    parsed = parseConfig(copy.text);
   } catch (err) {
     throw new ConfigError(`${copy.path} at the merge base: ${errorText(err)}`);
   }
+  const baseConfigExclude = parsed.coverage?.exclude ?? [];
+  const copies = headText === null ? {} : { configCopies: { base: copy.text, head: headText } };
+  const committed = await committedCopies(deps, location, copy);
+  return { config: parsed, configSource: "merge-base", baseConfigExclude, ...head, ...copies, ...committed };
+}
+
+/**
+ * The committed copies of a config the change modifies, deletes or renames away (CORE-426): the merge-base text and
+ * HEAD's text. A head copy that is `absent` counts as a deleted config only when the diff also says it is deleted; one
+ * that is `unreadable` leaves the field out, so TI14 keeps reading the diff lines.
+ */
+async function committedCopies(
+  deps: ConfigFileGitDeps,
+  location: {
+    configPath: string | undefined;
+    repoRoot: string;
+    diff: readonly DiffFile[] | null;
+    revisions: RunRevisions | undefined;
+  },
+  copy: { path: string; text: string },
+): Promise<{ committedConfigCopies?: { base: string | null; head: string | null } }> {
+  if (location.revisions === undefined) return {};
+  const headCopy = await readConfigFileAt(deps, { revisions: location.revisions, path: copy.path, at: "head" });
+  if (headCopy.kind === "text") return { committedConfigCopies: { base: copy.text, head: headCopy.text } };
+  if (
+    headCopy.kind === "absent" &&
+    location.diff !== null &&
+    configDiffState(location.diff, location.configPath, location.repoRoot) === "deleted"
+  ) {
+    return { committedConfigCopies: { base: copy.text, head: null } };
+  }
+  return {};
+}
+
+/** How the working tree's config differs from the one HEAD holds. */
+export type UncommittedConfig = "edited" | "not-committed" | "deleted";
+
+const unixLines = (text: string): string => text.replace(/\r\n/g, "\n");
+
+/**
+ * How the config a run reads from the working tree differs from its copy at HEAD (CORE-1607), or null when the two are the
+ * same text (LF and CRLF read alike), when neither is there, and when it is not known: a config outside the repository or
+ * a copy at HEAD that git cannot give. A config that is not in the working tree is looked for in `trackedFiles` alone, so
+ * a repository without one costs no git call.
+ */
+export async function uncommittedConfig(
+  deps: ConfigFileGitDeps & { readFile(path: string): Promise<string | null> },
+  options: {
+    path: string;
+    configPath: string | undefined;
+    repoRoot: string;
+    revisions: RunRevisions;
+    trackedFiles: readonly string[];
+  },
+): Promise<UncommittedConfig | null> {
+  const path = configRepoPath(options.configPath, options.repoRoot);
+  if (path === null) return null;
+  const text = await deps.readFile(options.path);
+  if (text === null) return options.trackedFiles.includes(path) ? "deleted" : null;
+  const copy = await readConfigFileAt(deps, { revisions: options.revisions, path, at: "head" });
+  if (copy.kind === "absent") return "not-committed";
+  if (copy.kind !== "text") return null;
+  return unixLines(text) === unixLines(copy.text) ? null : "edited";
 }
 
 /** The `coverage.exclude` patterns of a config's text, or undefined when there is no text or it does not parse. */

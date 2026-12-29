@@ -42,7 +42,7 @@ export interface FixHint {
 
 /**
  * Every signal id core produces: TI01 to TI17 (from the registry), the P ids with a rule file (there is no P12), SI01 to SI04, PI01 to PI05
- * and D01 to D05. TI15 and SI04 are not emitted since CORE-144; their entries stay because their message codes stay.
+ * D01 to D05, SC02 and SC03. TI15 and SI04 are not emitted since CORE-144; their entries stay because their message codes stay.
  */
 export type FixSignalId =
   | TestIntegritySignalId
@@ -59,6 +59,8 @@ export type FixSignalId =
   | "P11"
   | "P13"
   | "P14"
+  | "P15"
+  | "P16"
   | "SI01"
   | "SI02"
   | "SI03"
@@ -72,7 +74,9 @@ export type FixSignalId =
   | "D02"
   | "D03"
   | "D04"
-  | "D05";
+  | "D05"
+  | "SC02"
+  | "SC03";
 
 const REVIEW_INJECTION = "Ask a reviewer to look at the added text that addresses an AI agent before merging.";
 
@@ -117,7 +121,15 @@ export const SIGNAL_FIXES: Readonly<Record<FixSignalId, FixEntry>> = {
   P13: { kind: "revert-config", hint: "Revert the edit that widens what an agent may do." },
   P14: {
     kind: "split-pr",
-    hint: "Split the change into smaller pull requests within the org policy's size caps (`agents.max_files`, `agents.max_changed_lines`); lockfiles, snapshots and `*.generated.*` files do not count.",
+    hint: "Split the change into smaller pull requests within `agents.max_files` and `agents.max_changed_lines`; lockfiles, snapshots and `*.generated.*` files do not count.",
+  },
+  P15: {
+    kind: "add-test",
+    hint: "Add or change a test file that imports the changed source file directly and asserts on what the fix changes, so it fails on the code before the fix.",
+  },
+  P16: {
+    kind: "request-review",
+    hint: "Ask a person which task this pull request is for, then put that task's `pharn-task-contract` block at the top of its description (docs/checks/spec.md).",
   },
   SI01: {
     kind: "none",
@@ -158,7 +170,15 @@ export const SIGNAL_FIXES: Readonly<Record<FixSignalId, FixEntry>> = {
   },
   D05: {
     kind: "remove-dependency",
-    hint: "Depend on a published registry version, or name the host of a registry your team runs in the dependency-allowed-hosts input; otherwise remove the dependency.",
+    hint: "Depend on a published registry version, name the host of a registry your team runs in dependency-allowed-hosts, or remove it. To keep a git source, a maintainer reviews it and merges over the check.",
+  },
+  SC02: {
+    kind: "add-test",
+    hint: "Make each test the contract names run and pass in this job, in a JUnit file `junit-paths` or `--junit` reads. A skipped test does not count.",
+  },
+  SC03: {
+    kind: "split-pr",
+    hint: "Move the named paths into a pull request of their own, or revert them. Lockfiles, snapshots and `*.generated.*` files count only when protected.",
   },
 };
 
@@ -215,6 +235,10 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
     kind: "request-review",
     hint: "Ask a reviewer to confirm that the change to the files that configure this check is meant, and protect `.pharn/ci.yml` and `.github/workflows/` with CODEOWNERS.",
   },
+  CONFIG_BASE_UNREADABLE: {
+    kind: "none",
+    hint: "Check that the workflow checks out the full history (`fetch-depth: 0` on `actions/checkout`) and that the config at the merge base is a regular file of UTF-8 text, so it can be read.",
+  },
   COVERAGE_FILE_TRACKED: {
     kind: "request-review",
     hint: "Ask a maintainer to stop tracking the coverage file (`git rm --cached` it, add it to `.gitignore`) and generate it in CI, so a change cannot supply its own numbers.",
@@ -254,7 +278,11 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
   },
   TEST_INTEGRITY_TEXT_TRUNCATED: {
     kind: "none",
-    hint: "Check the changed test lines past the cut by hand, or split the change into smaller pull requests.",
+    hint: "Check the named files past the cut by hand; a generated or bundled file can be marked `linguist-vendored` in `.gitattributes` in an earlier pull request.",
+  },
+  TEST_INTEGRITY_VENDORED_SKIPPED: {
+    kind: "none",
+    hint: "Check the named files by hand if they are not generated or third-party code; the base branch's `.gitattributes` marks them vendored, so a pull request cannot mark its own files.",
   },
   TEST_INTEGRITY_ACCEPTED: {
     kind: "none",
@@ -281,15 +309,19 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
   },
   POLICY_UNAVAILABLE: {
     kind: "none",
-    hint: "Check that the job has `permissions: id-token: write` (fork pull requests get no OIDC token) and that the pharn.dev app is installed for this repository.",
+    hint: "Update Pharn Guard: only releases up to 0.18.0 fetched an org policy. Name a policy file of the repository in the `policy` input instead.",
   },
   POLICY_OVERRIDE_IGNORED: {
     kind: "none",
-    hint: "Check that the workflow inputs and the config only make the org policy stricter.",
+    hint: "Check the settings this message names in the policy file: it can only make the check stricter, and it may not set every key.",
   },
   UPLOAD_TOO_LARGE: {
     kind: "none",
     hint: "Check the size of the report; the check itself ran in full, and the whole report is in the job summary and report.json.",
+  },
+  UPLOAD_CHANGES_OMITTED: {
+    kind: "none",
+    hint: "No action is needed; the check ran in full and the job's report.json keeps the list.",
   },
   POLICY_P08: S.P08,
   POLICY_P09: S.P09,
@@ -310,6 +342,8 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
   POLICY_P07: S.P07,
   POLICY_P13: S.P13,
   POLICY_P14: S.P14,
+  POLICY_P15: S.P15,
+  POLICY_P16: S.P16,
   TESTS_NOT_EXERCISING_CHANGES: {
     kind: "add-test",
     hint: "Add or change tests that import and assert on the changed source files.",
@@ -327,9 +361,13 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
     kind: "none",
     hint: "Check the long added text by hand, or split the change into smaller pull requests.",
   },
+  INJECTION_TEXT_UNSCANNED: {
+    kind: "none",
+    hint: "Commit each named file as plain UTF-8 text, not as a symbolic link, a submodule, a Git LFS pointer or UTF-16, and remove the `-diff`, `binary`, `filter=lfs` or `working-tree-encoding` attribute.",
+  },
   JUNIT_NOT_FOUND: {
     kind: "none",
-    hint: "Check that the test step writes JUnit XML where `junit-paths` or `--junit` points, and that the pharn-ci step runs after it with `if: always()`.",
+    hint: "Check that the test step writes JUnit XML where `junit-paths` or `--junit` points, and that the pharn-guard step runs after it with `if: always()`.",
   },
   JUNIT_INVALID: {
     kind: "none",
@@ -341,7 +379,41 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
   },
   FLAKY_QUARANTINED_FAILURES: {
     kind: "none",
-    hint: "Check the quarantined tests that failed and whether they are still flaky.",
+    hint: "Update Pharn Guard: only releases up to 0.18.0 had a quarantine list.",
+  },
+  SWAP_CHECK_RESULT: {
+    kind: "none",
+    hint: "Read the changed tests that failed on the base: a proof shows they tell the base from the head, not that they exercise the fix.",
+  },
+  SWAP_REPORT_UNUSABLE: {
+    kind: "none",
+    hint: "Check that `pharn-guard test --swap-check` ran before this step and wrote the file `swap-report` or `--swap-report` names.",
+  },
+  TASK_CONTRACT_UNUSABLE: {
+    kind: "none",
+    hint: "Keep one valid `pharn-task-contract` block, first in the description where nothing above can hide it, or pass a valid file (docs/checks/spec.md).",
+  },
+  TASK_CONTRACT_SC02: S.SC02,
+  TASK_CONTRACT_TESTS_NOT_CHECKED: {
+    kind: "none",
+    hint: "Point `junit-paths` (CLI: `--junit`) at the JUnit XML of the test step, and name each criterion's tests in the contract (docs/checks/spec.md).",
+  },
+  TASK_CONTRACT_SC03: S.SC03,
+  TASK_CONTRACT_SCOPE_NOT_CHECKED: {
+    kind: "none",
+    hint: "Name the paths the change may and must not touch in the contract (`allowed_paths`, `protected_paths`), and check out the full history (`fetch-depth: 0`) for the diff (docs/checks/spec.md).",
+  },
+  TASK_CONTRACT_APPROVAL_UNUSABLE: {
+    kind: "request-review",
+    hint: "Ask a reviewer who is not the author to read the contract and apply `pharn/contract-approved` again (remove it first when it is there), or only to remove it (docs/checks/spec.md).",
+  },
+  TASK_CONTRACT_APPROVAL_IGNORED: {
+    kind: "request-review",
+    hint: "Ask a reviewer who is not the author to read the contract, remove `pharn/contract-approved` first and then apply it again; the author's own label and a bot's do not count (docs/checks/spec.md).",
+  },
+  TASK_CONTRACT_UNAVAILABLE: {
+    kind: "none",
+    hint: "Put the whole contract in the pull request description, or in the file `--task-contract` names; in the Action the job needs `pull-requests: read` (docs/checks/spec.md).",
   },
   DEPENDENCY_D01: S.D01,
   DEPENDENCY_D02: S.D02,
@@ -358,6 +430,6 @@ export const MESSAGE_FIXES: Readonly<Record<MessageCode, FixEntry>> = {
   },
   POLICY_KEYS_UNKNOWN: {
     kind: "none",
-    hint: "Update the pharn-ci pin in the workflow to a release that knows the org policy's newer keys.",
+    hint: "Update the Pharn Guard pin in the workflow to a release that knows the org policy's newer keys.",
   },
 };

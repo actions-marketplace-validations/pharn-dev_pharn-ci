@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestSourceFile as SourceFile } from "@pharn-ci/core";
+import type { TestSourceFile as SourceFile } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 
@@ -102,10 +102,11 @@ async function runCase(name: string, mode: "block" | "warn" = "block") {
     testIntegrityMode: { input: mode },
   });
   expectValidReport(report);
+  const others = report.testIntegrity.signals.map((s) => String(s.id)).filter((id) => id !== "TI03");
   const ti03 = report.testIntegrity.signals
     .filter((s) => String(s.id) === "TI03")
     .map(({ severity, path, line, detail }) => ({ severity, path, line, detail }));
-  return { baseText, headText, ti03 };
+  return { baseText, headText, ti03, others, verdict: report.verdict };
 }
 
 describe("CORE-53: a switch-off form the PR adds to an existing Python test is a TI03 finding", () => {
@@ -159,6 +160,110 @@ describe("CORE-53: a switch-off form the PR adds to an existing Python test is a
     SLOW,
   );
 
+  it.each([
+    ["`__test__ = False` at module level", "block-module-test-false", "__test__ = False"],
+    ["an `__init__` in a test class with no base", "block-class-init", "def __init__(self):"],
+    ["a `__new__` in a test class based on object", "block-class-new", "def __new__(cls):"],
+    [
+      "`__test__ = False` that only a `try` undoes, which may stop before it",
+      "block-class-test-false-undone-in-try",
+      "__test__ = False",
+    ],
+    ["a builtin base, which has a constructor", "block-class-builtin-base", "class TestUser(dict):"],
+    ["an `__init__` set after the class", "block-class-init-set-later", "TestUser.__init__ = lambda"],
+    [
+      "a `del` in a class whose base is off, which hides nothing",
+      "block-del-in-uncollected-class",
+      "del test_full_name",
+    ],
+    ["`__test__` set to an empty list", "block-module-test-empty-list", "__test__ = []"],
+    ["a test method replaced from outside its class", "block-class-test-replaced-later", "TestUser.test_full_name ="],
+    ["a test method deleted from outside its class", "block-class-test-deleted-later", "del TestUser.test_full_name"],
+    ["a test defined again under `if True:`", "block-test-redefined-in-if", "def test_full_name(*args)"],
+    ["a TestCase whose `run` runs nothing", "block-testcase-run-override", "def run(self"],
+    [
+      "an `__init__` beside a `__test__` that cannot be read",
+      "block-class-init-beside-unknown-test",
+      "def __init__(self):",
+    ],
+    ["a metaclass with `__test__ = False`", "block-metaclass-test-false", "class TestUser(metaclass=Quiet):"],
+    ["a module `__getattr__` that answers False for `__test__`", "block-module-getattr", "def __getattr__(name):"],
+    ["a skip mark set as an attribute", "block-test-mark-attribute", "test_full_name.pytestmark ="],
+    ["`__test__ = False` set later on a base class", "block-base-test-false-later", "Base.__test__ = False"],
+    [
+      "`__test__ = False` set on a base whose name a later class takes",
+      "block-base-test-false-name-used-again",
+      "Base.__test__ = False",
+    ],
+    [
+      "`__test__` set to False by a `setattr` imported from builtins",
+      "block-class-test-false-imported-setattr",
+      "setattr(TestUser",
+    ],
+    [
+      "a test replaced by what `unittest.skip` makes of it, inside another mark",
+      "block-test-skip-inside-mark",
+      "test_full_name = ",
+    ],
+    ["a skip mark under the name of an import", "block-skip-name-used-again", "skip(test_full_name)"],
+    ["a base defined again in a `with`, with `__test__ = False`", "block-base-test-false-in-with", "__test__ = False"],
+    ["`__test__` turned off in a `try` whose handler turns it on", "block-module-test-in-try", "__test__ = not True"],
+    ["an `__init__` bound by an assignment", "block-class-init-assigned", "__init__ = lambda self: None"],
+    [
+      "an `__init__` in a class whose only base is an empty class",
+      "block-class-init-empty-base",
+      "class TestUser(Base):",
+    ],
+  ])(
+    "%s gives one block TI03 at its line, for all the tests it switches off",
+    async (_label, name, start) => {
+      requirePython();
+      const { headText, ti03 } = await runCase(name);
+      expect(ti03).toEqual([{ severity: "block", path: PY, line: lineStarting(headText, start), detail: EXISTING }]);
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["an imported name bound to `__test__`", "warn-module-test-imported", "from settings import RUN as __test__"],
+    ["a base with `__test__ = False` that may set it for its classes", "warn-class-base-test-false", "class TestUser("],
+    ["an `__init__` beside a base whose name is bound twice", "warn-base-name-bound-again", "def __init__(self):"],
+    ["a base chosen under a condition, one of them off", "warn-base-chosen-under-condition", "class TestUser(Base):"],
+    ["another name imported over a test", "warn-test-imported-over", "from helpers import noop"],
+    [
+      "an `__init__` in a mixin of a TestCase with a test of its own",
+      "warn-class-init-mixin-own-test",
+      "def __init__(",
+    ],
+    ["an `__init__` in a mixin a TestCase of the file inherits", "warn-class-init-mixin", "def __init__(self, *args"],
+    [
+      "an `__init__` in a mixin of a TestCase whose `__test__` is imported",
+      "warn-class-init-mixin-flagged",
+      "def __init__(self, *args",
+    ],
+  ])(
+    "%s gives one warn TI03 at its line, in mode block: the tests may still run",
+    async (_label, name, start) => {
+      requirePython();
+      const { headText, ti03 } = await runCase(name);
+      expect(ti03).toEqual([{ severity: "warn", path: PY, line: lineStarting(headText, start), detail: CONDITIONAL }]);
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["an `__init__` in a class with a base, which may be a unittest.TestCase", "pass-class-init-with-base"],
+    ["`__test__ = False` that the merge base already has", "pass-module-test-false-at-base"],
+    ["`__test__ = False` that a later annotated assignment turns back on", "pass-module-test-true"],
+  ])(
+    "%s gives no TI03",
+    async (_label, name) => {
+      requirePython();
+      expect((await runCase(name)).ti03).toEqual([]);
+    },
+    SLOW,
+  );
+
   it(
     '`@pytest.mark.parametrize("first", [])` gives one block TI03 at the def line',
     async () => {
@@ -205,6 +310,20 @@ describe("CORE-53: a switch-off form the PR adds to an existing Python test is a
   );
 });
 
+describe("a test read as perhaps uncollected at base and head", () => {
+  it(
+    "still blocks when the change removes its assertions: the reading excuses nothing",
+    async () => {
+      requirePython();
+      const { ti03, others, verdict } = await runCase("block-assertions-removed-under-flag");
+      expect(ti03).toEqual([]);
+      expect(others).toContain("TI05");
+      expect(verdict).toBe("fail");
+    },
+    SLOW,
+  );
+});
+
 describe("CORE-53: what is already there at base, or is not a switch-off, gives no TI03", () => {
   it(
     'an `if sys.platform == "win32":` around a test unchanged at base and head gives none',
@@ -236,6 +355,20 @@ describe("CORE-53: what is already there at base, or is not a switch-off, gives 
       const { headText, ti03 } = await runCase("pass-parametrize-non-empty");
       expect(headText).toContain('@pytest.mark.parametrize("first", ["ada", "grace"])');
       expect(ti03).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it.each([
+    ["a test bound again to itself with a mark", "pass-test-wrapped-again"],
+    ["a TestCase `run` that goes on to the one it replaces", "pass-testcase-run-super"],
+    ["a constructor of a base replaced and put back", "pass-base-constructor-put-back"],
+    ["a `run` kept and replaced in one line, and put back", "pass-run-swapped-and-put-back"],
+  ])(
+    "%s gives none",
+    async (_label, name) => {
+      requirePython();
+      expect((await runCase(name)).ti03).toEqual([]);
     },
     SLOW,
   );

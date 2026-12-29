@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 import { runGitBatch } from "../../node-io/src/io.js";
@@ -24,7 +24,7 @@ const CLAUDE = "# Claude\n\n```sh\nnpm install\nnpm test\n```\n";
 const TRACKED = ["AGENTS.md", "CLAUDE.md", ".mcp.json", POLICY_PATH, "README.md", "src/math.ts", "src/new.ts"];
 const BASE_SHA = "1111111111111111111111111111111111111111";
 const HEAD_SHA = "2222222222222222222222222222222222222222";
-const LOG_PREFIX = "pharn-ci: could not read the agent instruction files from git, so P07 did not compare them: ";
+const LOG_PREFIX = "pharn-guard: could not read the agent instruction files from git, so P07 did not compare them: ";
 
 type BatchCall = { args: string[]; input: string };
 
@@ -32,7 +32,7 @@ let dir: string;
 
 beforeAll(() => {
   // realpath: on macOS tmpdir() is behind a symlink, while git reports physical paths.
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-p07-action-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-p07-action-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   sh("init", "-q", "-b", "main");
   sh("config", "user.email", "test@example.com");
@@ -113,8 +113,6 @@ interface RunOptions {
   inputs: Record<string, string>;
   localGit?: boolean;
   api?: Record<string, unknown>;
-  /** The served policy document for an app run. */
-  appPolicy?: unknown;
   /** Makes the batch call that names AGENTS.md reject. */
   failInstructions?: boolean;
 }
@@ -135,10 +133,6 @@ async function actionRun(options: RunOptions) {
     ...options.api,
   } as typeof h.deps.api;
   const batchCalls: BatchCall[] = [];
-  const envelope =
-    options.appPolicy === undefined
-      ? undefined
-      : JSON.stringify({ ...JSON.parse(read("fixtures/policy-api/envelope-valid.json")), policy: options.appPolicy });
   Object.assign(h.deps, {
     workspace: dir,
     readFile: realReadFile,
@@ -147,15 +141,6 @@ async function actionRun(options: RunOptions) {
       if (options.failInstructions && input.includes("HEAD:AGENTS.md")) throw new Error("fatal: simulated failure");
       return runGitBatch(dir, args, input);
     },
-    fetch: async () => {
-      if (envelope === undefined) throw new Error("no fetch was expected");
-      return new Response(envelope, { status: 200, headers: { "content-type": "application/json" } });
-    },
-    getIDToken: async () => "tok-SECRET-123",
-    setSecret: () => {},
-    hasOidcEnv: true,
-    now: () => new Date("2026-10-26T12:00:00.000Z"),
-    sleep: async () => {},
   });
   await run(h.deps);
   const text = h.written[h.outputs["report-path"] ?? ""];
@@ -189,7 +174,7 @@ const PR_NUMBER_API = {
 describe("action: the agent instruction files are read for P07 only in policy mode with a local diff", {
   timeout: 180_000,
 }, () => {
-  it("AC-16: a local-diff file: policy run reads AGENTS.md and CLAUDE.md in a batch call of their own; P07 off and policy never read nothing; pr-number and compare-API runs read nothing and give one info violation; a failing read gives the info violation and one log line", async () => {
+  it("AC-16: a local-diff file: policy run reads AGENTS.md and CLAUDE.md in a batch call of their own; policy never reads nothing; pr-number and compare-API runs read nothing and give one info violation; a failing read gives the info violation and one log line", async () => {
     // pull_request, local diff, file: policy.
     const local = await actionRun({ inputs: { policy: `file:${POLICY_PATH}` } });
     const instructionCalls = namingInstructions(local.batchCalls);
@@ -209,21 +194,10 @@ describe("action: the agent instruction files are read for P07 only in policy mo
       { path: "CLAUDE.md", line: 4, severity: "warn" },
     ]);
 
-    // An app policy setting policy.rules.P07 off.
-    const off = await actionRun({
-      inputs: { policy: "auto" },
-      appPolicy: { version: 1, policy: { rules: { P07: "off" } } },
-    });
-    expect(off.report.policy, "the app policy applied").toBeDefined();
-    // Re-pinned for stale instructions (Horizon 2 item H3): the one remaining call is the stale-instruction read; P07
-    // adds none (two calls with P07 on, above).
-    expect(namingInstructions(off.batchCalls)).toHaveLength(1);
-    expect(p07(off.report)).toEqual([]);
-    expect(p07Messages(off.report)).toEqual([]);
-
     // policy: never.
     const never = await actionRun({ inputs: { policy: "never" } });
-    // Re-pinned for stale instructions (Horizon 2 item H3): only the stale-instruction read, as above.
+    // Re-pinned for stale instructions (Horizon 2 item H3): the one call is the stale-instruction read; P07 adds none (two
+    // calls with P07 on, above).
     expect(namingInstructions(never.batchCalls)).toHaveLength(1);
     expect(p07(never.report)).toEqual([]);
     expect(p07Messages(never.report)).toEqual([]);

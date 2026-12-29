@@ -108,13 +108,15 @@ function messageHint(markdown: string, code: string, name: string): string {
 
 /**
  * Comment hints of a report with no binary finding. The base commit 0942691 recorded them; CORE-140 made each the
- * code's fix.hint (with the accept-label clause at its end for TI10), so these are the fix hints.
+ * code's fix.hint (with the accept-label clause at its end for TI10), so these are the fix hints. CORE-414: each finding
+ * here blocks and the accept label lowers it, so the TI01, TI11 and TI14 hints end with the clause too.
  */
 const BASE_HINTS: Record<string, string> = {
-  TI01: "  - Hint: Restore the deleted test file, or move its tests to a test file that still runs them.",
-  TI10: "  - Hint: Restore the test script in package.json so it runs the whole suite and fails when a test fails, or say in the PR why it changes; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.",
-  TI11: "  - Hint: Revert the workflow change so CI runs the tests on pull requests as before.",
-  TI14: "  - Hint: Revert the change to the coverage settings of the pharn-ci config so the gate measures the same files as before.",
+  TI01: "  - Hint: Restore the deleted test file, or move its tests to a test file that still runs them; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.",
+  // Reworded for CORE-1607: a TI10 finding can be a console script in pyproject.toml too.
+  TI10: "  - Hint: Restore the test script so it runs the whole suite and fails when a test fails, or say in the PR why it changes; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.",
+  TI11: "  - Hint: Revert the workflow change so CI runs the tests on pull requests as before; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.",
+  TI14: "  - Hint: Revert the change to the coverage settings of the Pharn Guard config so the gate measures the same files as before; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.",
 };
 
 const textEdit = (path: string, header: string, removed: string, added: string) =>

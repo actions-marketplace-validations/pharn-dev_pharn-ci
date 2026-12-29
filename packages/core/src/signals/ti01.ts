@@ -2,7 +2,7 @@ import { BINARY_DELETED_DETAIL, BINARY_RENAMED_AWAY_DETAIL } from "../binaryDeta
 import type { DiffFile } from "../diff/unified.js";
 import type { TestIntegritySignal } from "../report.js";
 import { definesTests, isRenamedAwayTest, isSnapFile, isTestFile, testPackageDir, testStem } from "../testFiles.js";
-import { indexTestFile } from "../testIndex/indexTestFile.js";
+import { indexTestFileWithImports } from "../testIndex/indexTestFile.js";
 import type { PythonTestIndex } from "../testIndex/pythonSides.js";
 import type { TestIndexResult } from "../testIndex/types.js";
 import type { TestSources } from "../testSources.js";
@@ -52,6 +52,11 @@ export interface IndexedDeletedFiles extends DeletedTestFiles {
    * not that it was not available.
    */
   unparsed: ReadonlySet<string>;
+  /**
+   * The same-file top-level `const` aliases (name to spelling) of each deleted JS/TS file that parsed, by path: the base
+   * side's alias maps of the moved-file pairs, read only by TI03 and TI04. Absent when no file had one.
+   */
+  jsAliases?: ReadonlyMap<string, ReadonlyMap<string, string>>;
 }
 
 /**
@@ -78,13 +83,20 @@ export function indexDeletedTestFiles(
   const pythonBase = python?.available ? new Map(python.base.map((file) => [file.path, file.result])) : null;
   const files: DeletedTestFile[] = [];
   const unparsed = new Set<string>();
+  const jsAliases = new Map<string, ReadonlyMap<string, string>>();
   for (const path of new Set(deleted)) {
     const language = languageOf(path);
     let result: TestIndexResult | undefined;
     if (language === "py") result = pythonBase?.get(path);
     else if (language !== null) {
       const text = texts.get(path);
-      if (text !== undefined) result = indexTestFile(path, text);
+      if (text !== undefined) {
+        const indexedFile = indexTestFileWithImports(path, text);
+        result = indexedFile.result;
+        if (result.parsed && indexedFile.aliases !== undefined && indexedFile.aliases.length > 0) {
+          jsAliases.set(path, new Map(indexedFile.aliases));
+        }
+      }
     }
     if (result === undefined) continue;
     if (!result.parsed) {
@@ -97,7 +109,12 @@ export function indexDeletedTestFiles(
       groups: result.tests.filter((block) => block.kind === "describe"),
     });
   }
-  return { files, unparsed, stemLinked: sameStemDeletions(diff) };
+  return {
+    files,
+    unparsed,
+    stemLinked: sameStemDeletions(diff),
+    ...(jsAliases.size > 0 ? { jsAliases } : {}),
+  };
 }
 
 /** Whether the lines the diff removed from this file define tests; `unknown` when the text was not kept. */
@@ -113,7 +130,7 @@ function removedTests(file: DiffFile): "yes" | "no" | "unknown" {
  * TI01, a test file deleted. A candidate is a test file the diff deletes, or renames away (named by its old path): to a
  * path that is not a test file, or from a name that matched a test basename pattern to one that matches none, even
  * inside a `test`, `tests` or `__tests__` directory (`isRenamedAwayTest`). It counts when its removed lines define
- * tests, when its text is unknown (not kept), when it is a JS/TS, Python or Go file whose text was cut at the bound, or
+ * tests, when its text is unknown (not kept), when it is a JS/TS, Python or Go file whose text was cut (past 5000 lines, or at a long line), or
  * when it is renamed away: a rename shows only the lines it edits, never the tests it keeps, so a renamed-away file
  * counts whatever its removed lines hold. A counting file is
  * `block` (shown as `warn` in mode `warn`), or `info` when the same diff also deletes a source file with the same name,
@@ -185,7 +202,8 @@ export function detectTI01(
     // A cut file counts only when it is code that can define tests: a large fixture, snapshot or data file under a test
     // directory cannot, so cutting its text proves nothing.
     const cutCode =
-      file.textTruncated === true && (testLanguage(path) !== null || coverageSourceLanguage(path) !== null);
+      (file.textTruncated === true || file.textLineCut === true) &&
+      (testLanguage(path) !== null || coverageSourceLanguage(path) !== null);
     const counts = defined === "yes" || defined === "unknown" || cutCode || renamedAway;
     if (!counts) continue;
 

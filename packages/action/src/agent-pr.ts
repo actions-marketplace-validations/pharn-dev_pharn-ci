@@ -1,4 +1,4 @@
-import { type AgentPrFacts, LOGIN_PATTERN } from "@pharn-ci/core";
+import { type AgentPrFacts, LOGIN_PATTERN } from "@pharn-guard/core";
 import type { PrNumberTarget } from "./pr-number.js";
 import type { ActionDeps } from "./run.js";
 
@@ -7,10 +7,12 @@ export const MAX_COMMIT_PAGES = 3;
 /** Most commits a pull request may have for its commits to count as read in full. */
 export const MAX_PR_COMMITS = 250;
 
-/** How much of a commit message is kept, in UTF-16 code units (the same bound the trailer parser reads). */
-const MAX_MESSAGE_UNITS = 65_536;
-
-/** A GitHub login, with the `[bot]` suffix of an App. */
+/**
+ * How much of a commit message is kept, in UTF-16 code units: the 65,536 the trailer reader reads, and one more, so the
+ * reader still sees that a longer message was cut and drops the line the cut ends (a cut incident id is never read as a
+ * shorter one).
+ */
+const MAX_MESSAGE_UNITS = 65_536 + 1;
 
 type Pr = NonNullable<AgentPrFacts["pr"]>;
 type Author = NonNullable<Pr["author"]>;

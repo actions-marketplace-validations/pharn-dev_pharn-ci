@@ -1,4 +1,4 @@
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import { main } from "../../cli/src/main.js";
 import { coverage, fakeDeps } from "../../cli/test/fake-deps.js";
@@ -98,10 +98,19 @@ describe("the local diff names the commits of the run's one resolution", () => {
     expect(fake.state.diffs).toEqual([
       [
         "diff",
+        "--no-relative",
+        "-O/dev/null",
         "--unified=0",
+        "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--ignore-submodules=none",
+        "--diff-algorithm=myers",
+        "--indent-heuristic",
         "--find-renames",
+        "-l1000",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         "--end-of-options",

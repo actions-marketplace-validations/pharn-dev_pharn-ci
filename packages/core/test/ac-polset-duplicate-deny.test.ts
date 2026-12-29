@@ -31,7 +31,6 @@ describe("a repeated deny key: the last one counts", { timeout: 60_000 }, () => 
       repoFiles: ["AGENTS.md", "src/a.ts", ".claude/settings.json"],
       policy: {
         source: "file",
-        version: null,
         path: "policy/org.json",
         document: { version: 1, setup: { required_permissions_deny: ["Bash(rm -rf:*)"] } },
       },
@@ -53,7 +52,7 @@ describe("a repeated deny key: the last one counts", { timeout: 60_000 }, () => 
       {
         level: "warn",
         code: "POLICY_SETTINGS_INVALID",
-        text: `P02–P06 could not fully use these agent settings files: \`.claude/settings.json\` line ${secondDeny} (\`duplicate-key\`). Claude Code skips an unparseable file or entry; pharn-ci never guesses what it meant, and a file it could not read counts against the policy.`,
+        text: `P02–P06 could not fully use these agent settings files: \`.claude/settings.json\` line ${secondDeny} (\`duplicate-key\`). Claude Code skips an unparseable file or entry; Pharn Guard never guesses what it meant, and a file it could not read counts against the policy.`,
       },
     ]);
   });

@@ -23,7 +23,9 @@ export type PolicyRuleId =
   | "P11"
   | "P12"
   | "P13"
-  | "P14";
+  | "P14"
+  | "P15"
+  | "P16";
 
 export type PolicyRegistry = "npm" | "pypi";
 export type PolicyProtectedPathsMode = "block" | "warn";
@@ -58,6 +60,7 @@ export interface PolicyTestIntegrity {
 }
 
 export interface PolicyFlaky {
+  /** Valid, so that a policy file which sets it still works, and without effect: there is no quarantine list. */
   quarantine?: boolean;
 }
 
@@ -75,6 +78,12 @@ export interface PolicyAgents {
   require_human_approval?: boolean;
   max_files?: number;
   max_changed_lines?: number;
+  /** What an agent pull request without a usable task contract does (rule P16). Unset: `off`. */
+  task_contract?: PolicySeverity;
+  /** The globs of the paths rule P16 asks no contract for: a change is exempt when every path of it matches one. */
+  task_contract_exempt?: string[];
+  /** Valid, so that a policy file which sets it still works, and without effect: it is recorded as `not-allowed`. */
+  unattended_fixes?: boolean;
 }
 
 export interface PolicyDependencies {
@@ -85,7 +94,7 @@ export interface PolicyDependencies {
   min_weekly_downloads?: number;
   /**
    * Registry hosts, besides the four public ones, whose https URLs D05 accepts (a private npm or PyPI registry the team
-   * runs). From an app policy it replaces the workflow input's list; a policy file may not set it.
+   * runs). A policy file may not set it.
    */
   allowed_hosts?: string[];
 }
@@ -100,6 +109,14 @@ export interface PolicyInjection {
   signals?: Partial<Record<InjectionSignalId, PolicySeverity>>;
 }
 
+/** A signal id of the task contract checks. */
+export type SpecSignalId = "SC02" | "SC03";
+
+/** The `spec` key: the severities of the task contract checks. Any value but `off` also makes the Action read the contract. */
+export interface PolicySpec {
+  signals?: Partial<Record<SpecSignalId, PolicySeverity>>;
+}
+
 /** A validated policy document, version 1: exactly the keys and values of the input, in fresh objects. */
 export interface PolicyDocument {
   version: 1;
@@ -111,6 +128,7 @@ export interface PolicyDocument {
   agents?: PolicyAgents;
   dependencies?: PolicyDependencies;
   injection?: PolicyInjection;
+  spec?: PolicySpec;
 }
 
 /** One problem: an RFC 6901 JSON Pointer and a fixed message that never repeats a value from the document. */

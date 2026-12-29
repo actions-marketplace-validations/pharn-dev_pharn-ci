@@ -12,10 +12,9 @@ import { withoutFix } from "./without-fix.js";
 // this file loads.
 
 const REPO_ROOT = "/home/runner/work/demo/demo";
-const FETCHED_AT = "2026-10-26T12:00:00.000Z";
 const META: ReportMeta = {
   event: "pull_request",
-  repository: "pharn-dev/pharn-ci",
+  repository: "pharn-dev/pharn-guard",
   repositoryId: 123,
   prNumber: 68,
   headSha: "b".repeat(40),
@@ -31,7 +30,7 @@ const FACTS: AgentPrFacts = {
   pr: { author: { login: "octocat", type: "User" }, labels: ["ai-generated"], commits: null },
 };
 const INCOMPLETE_TEXT =
-  "This pull request counts as an agent PR because pharn-ci could not read all of its evidence (`commits-unreadable`), so the org policy's protected paths apply to it.";
+  "This pull request counts as an agent PR because Pharn Guard could not read all of its evidence (`commits-unreadable`), so the org policy's protected paths apply to it.";
 
 async function run(policy: ResolvedPolicy, agentPrFacts: AgentPrFacts): Promise<Report> {
   const { check } = await import("./text-coverage.js");
@@ -54,9 +53,8 @@ async function run(policy: ResolvedPolicy, agentPrFacts: AgentPrFacts): Promise<
 const p11 = (report: Report) => withoutFix((report.policy?.violations ?? []).filter((v) => v.id === "P11"));
 const withCode = (report: Report, code: string) => withoutFix(report.messages.filter((m) => m.code === code));
 const app = (document: PolicyDocument): ResolvedPolicy => ({
-  source: "app",
-  version: 3,
-  fetchedAt: FETCHED_AT,
+  source: "file",
+  path: "policy/org.json",
   document,
 });
 
@@ -81,7 +79,6 @@ describe("the AGENT_PR_DETECTION_INCOMPLETE message", { timeout: 60_000 }, () =>
     const file = await run(
       {
         source: "file",
-        version: null,
         path: ".pharn/policy.json",
         document: { ...protecting, agents: { ...protecting.agents, protected_paths_mode: "warn" } },
       },

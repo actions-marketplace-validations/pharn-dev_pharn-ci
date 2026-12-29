@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ResolvedPolicy } from "../src/policy/resolved.js";
-import { fixture } from "./helpers.js";
+import { fixture, foldToolNameJsonToBase } from "./helpers.js";
 import { expectValidReport } from "./schema.js";
 import type { TextCheckInput } from "./text-coverage.js";
-import { withoutFix, withoutFixJson } from "./without-fix.js";
+import { withoutChangesJson } from "./without-changes.js";
+import { withoutFixJson } from "./without-fix.js";
 
 // check() is loaded inside the test body: the AC test is written before CheckInput has `policy`, so nothing the
 // build adds may run while the file loads. The golden inputs are passed as the existing golden tests pass them
@@ -66,24 +67,25 @@ function goldenInputs(dir: string): TextCheckInput {
 }
 
 describe("reports with no policy, or a policy of source none", () => {
-  it("AC-26: are byte-identical to the base goldens; a timeout policy appends one POLICY_UNAVAILABLE warning last", async () => {
-    const { parseConfig } = await import("@pharn-ci/core");
+  it("AC-26: are byte-identical to the base goldens", async () => {
+    const { parseConfig } = await import("@pharn-guard/core");
     const { check } = await import("./text-coverage.js");
     const config = parseConfig(fixture("golden-exclusions/ci.yml")) as { coverage?: { exclude?: string[] } };
     expect(config.coverage?.exclude).toEqual(["src/generated/**", "*.gen.ts"]);
 
-    const NONE: ResolvedPolicy = { source: "none", version: null, document: null };
-    const TIMEOUT: ResolvedPolicy = {
-      source: "none",
-      version: null,
-      document: null,
-      unavailable: { reason: "timeout", required: false },
-    };
+    const NONE: ResolvedPolicy = { source: "none", document: null };
     for (const dir of Object.keys(GOLDENS_AT_BASE)) {
       const golden = read(`fixtures/${dir}/report.json`);
       // Re-pinned for fix-hints (H6): the committed goldens gained a `fix` on each message; the digest is taken without
       // them, so the base commit's bytes stay pinned.
-      expect(createHash("sha256").update(withoutFixJson(golden)).digest("hex"), dir).toBe(GOLDENS_AT_BASE[dir]);
+      // CORE-466: the golden also gained the top-level `changes`; it is taken out as well, so the base bytes stay pinned.
+      // CORE-788 and CORE-1223: `tool.name` moved from "pharn-ci" to "pharn-guard"; fold it back so every other byte stays pinned.
+      expect(
+        createHash("sha256")
+          .update(foldToolNameJsonToBase(withoutFixJson(withoutChangesJson(golden))))
+          .digest("hex"),
+        dir,
+      ).toBe(GOLDENS_AT_BASE[dir]);
       const inputs = goldenInputs(dir);
 
       const plain = check(inputs);
@@ -93,26 +95,6 @@ describe("reports with no policy, or a policy of source none", () => {
       const none = check({ ...inputs, policy: NONE });
       expectValidReport(none);
       expect(asFile(none), `${dir} with a policy of source none`).toBe(golden);
-
-      // Control: an unavailable policy adds exactly one message, last, and nothing else.
-      const timedOut = check({ ...inputs, policy: TIMEOUT });
-      expectValidReport(timedOut);
-      const last = timedOut.messages.at(-1) as { level: string; code: string; text: string } | undefined;
-      expect(last?.code, dir).toBe("POLICY_UNAVAILABLE");
-      expect(last?.level, dir).toBe("warn");
-      expect(last?.text, dir).toContain("timeout");
-      // The verdict may move from pass to warn with the added warning; every other field is the plain report's.
-      // E3 item 22 (policy rules): an unavailable policy now also carries the `policy` object with its one P10 warn
-      // violation. It is asserted here, and every other field is still the plain report's.
-      const { policy, ...rest } = timedOut;
-      expect(withoutFix(policy), dir).toEqual({
-        source: "none",
-        version: null,
-        violations: [
-          { id: "P10", severity: "warn", path: null, line: null, detail: "org policy could not be read (timeout)" },
-        ],
-      });
-      expect({ ...rest, verdict: plain.verdict, messages: timedOut.messages.slice(0, -1) }, dir).toEqual(plain);
     }
 
     for (const [file, assertion] of WHOLE_REPORT_ASSERTIONS) expect(read(file), file).toContain(assertion);

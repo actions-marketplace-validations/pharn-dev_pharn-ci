@@ -5,7 +5,25 @@
  * comment, a string, `if (x) this.skip()`, `solver.fit(x)`) is not read.
  */
 
+import {
+  isJsName,
+  isJsTestHead,
+  isWordCode,
+  JS_HEADS,
+  JS_ONLY_HEADS,
+  JS_ONLY_WORD,
+  JS_SKIP_HEADS,
+  JS_SKIP_WORDS,
+  type JsToken,
+  jsMemberToken,
+  wordEnd,
+} from "../jsTestNames.js";
 import { sourceLanguage } from "../sourceLanguage.js";
+import type { TailTriggerTable } from "./tailTriggers.js";
+
+// The one JS/TS test-name grammar and member-token rule live in `../jsTestNames.ts`, shared with the test index and
+// copied nowhere.
+export { isJsName, isJsTestHead, JS_ONLY_WORD, type JsToken };
 
 /** The language a test file's one-line forms are read in. */
 export type TestLanguage = "jsts" | "python" | "go";
@@ -21,23 +39,6 @@ export function testLanguage(path: string): TestLanguage | null {
 const MAX_NAME = 120;
 
 const isSpace = (c: string | undefined): boolean => c === " " || c === "\t";
-
-function isWordCode(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) || // 0-9
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    code === 95 || // _
-    code === 36 // $
-  );
-}
-
-/** The index just after the identifier that starts at `start` (equal to `start` when there is none). */
-function wordEnd(text: string, start: number): number {
-  let i = start;
-  while (i < text.length && isWordCode(text.charCodeAt(i))) i++;
-  return i;
-}
 
 interface Arg {
   /** The argument text, trimmed. */
@@ -95,8 +96,6 @@ export function argName(arg: string, python = false): string {
   return (stringContent(arg, python) ?? arg).slice(0, MAX_NAME);
 }
 
-export type JsToken = "skip" | "only" | "todo" | "fails" | "skipIf" | "runIf" | "none";
-
 export interface JsTestLine {
   /** `call` is a test call (`it(`, `describe.only(`, `xit(`); `this-skip` is `this.skip(`. */
   kind: "call" | "this-skip";
@@ -112,30 +111,27 @@ export interface JsTestLine {
   condition: string;
 }
 
-const JS_HEADS: ReadonlySet<string> = new Set(["it", "test", "describe", "context", "specify"]);
-const JS_SKIP_HEADS: ReadonlySet<string> = new Set(["xit", "xtest", "xdescribe", "xcontext", "xspecify"]);
-const JS_ONLY_HEADS: ReadonlySet<string> = new Set(["fit", "fdescribe"]);
-
-function tokenOf(word: string): JsToken {
-  switch (word) {
-    case "skip":
-    case "only":
-    case "todo":
-    case "fails":
-    case "skipIf":
-    case "runIf":
-      return word;
-    default:
-      return "none";
-  }
-}
-
 /**
  * Reads a JS/TS test call at the start of a line: a head word (`it`, `test`, `describe`, `context`, `specify`, the
  * `x`-prefixed ones, bare `fit` and `fdescribe`), any `.word` modifiers, then `(`; or `this.skip(`. Null when the line
  * is anything else.
+ *
+ * With `aliases` (name to spelling: the same-file top-level `const` aliases the test index read, `const d = describe.skip`)
+ * the literal spelling is tried first. Only when that gives null and the line's head word is a key of the map is the
+ * spelling, followed by the rest of the line after the head word, read with no map, so an alias of an alias is never
+ * followed. A spelling is at most 64 characters, so the line is still read in linear time.
  */
-export function parseJsTestCall(text: string): JsTestLine | null {
+export function parseJsTestCall(text: string, aliases?: ReadonlyMap<string, string>): JsTestLine | null {
+  const literal = parseLiteralJsTestCall(text);
+  if (literal !== null || aliases === undefined || aliases.size === 0) return literal;
+  const line = text.trimStart();
+  const headEnd = wordEnd(line, 0);
+  if (headEnd === 0) return null;
+  const spelling = aliases.get(line.slice(0, headEnd));
+  return spelling === undefined ? null : parseLiteralJsTestCall(spelling + line.slice(headEnd));
+}
+
+function parseLiteralJsTestCall(text: string): JsTestLine | null {
   const line = text.trimStart();
   const headEnd = wordEnd(line, 0);
   if (headEnd === 0) return null;
@@ -158,7 +154,7 @@ export function parseJsTestCall(text: string): JsTestLine | null {
   while (line.charAt(i) === ".") {
     const end = wordEnd(line, i + 1);
     if (end === i + 1) return null;
-    if (token === "none") token = tokenOf(line.slice(i + 1, end));
+    if (token === "none") token = jsMemberToken(line.slice(i + 1, end));
     i = end;
   }
   while (isSpace(line.charAt(i))) i++;
@@ -215,9 +211,18 @@ const PYTHON_DECORATORS: ReadonlyMap<string, "always" | "never" | "by-argument">
  * The Python calls in a test body that stop or fail the test they sit in, and `pytest.importorskip`, which skips the
  * test or, at module level, the whole module where the import fails.
  */
-const PYTHON_CALLS: ReadonlySet<string> = new Set(["pytest.skip", "pytest.xfail", "pytest.importorskip"]);
+const PYTHON_CALLS: ReadonlySet<string> = new Set([
+  "pytest.skip",
+  "pytest.xfail",
+  "pytest.importorskip",
+  "self.skipTest",
+]);
 /** The exceptions whose `raise X(` in a test body skips the test (CORE-53). */
-const PYTHON_RAISES: ReadonlySet<string> = new Set(["unittest.SkipTest", "unittest.case.SkipTest"]);
+const PYTHON_RAISES: ReadonlySet<string> = new Set([
+  "unittest.SkipTest",
+  "unittest.case.SkipTest",
+  "pytest.skip.Exception",
+]);
 const RAISE = "raise ";
 
 /** The marks a `pytestmark = …` line is read for: the pytest skip decorators, without the `@`. */
@@ -354,6 +359,34 @@ export function parseGoSkip(text: string): GoSkipLine | null {
   if (line.charAt(i) !== "(") return null;
   return { token, name: argName(scanArg(line, i + 1).text) };
 }
+
+/** A call head as the tail scan spells it: `head(` and `head.`. */
+export function tailCallHeads(heads: Iterable<string>): string[] {
+  return [...heads].flatMap((head) => [`${head}(`, `${head}.`]);
+}
+
+/**
+ * TI03's skip spellings for the diff reader's tail scan (`../diff/tailScan.ts`), built from the constants the readers
+ * above use: the JS/TS skip heads and `.word` modifiers (`this.skip(` is covered by `.skip`), the Python decorators,
+ * calls, raised exceptions and marks, and the Go skip calls.
+ */
+export const TI03_TAIL_TRIGGERS: readonly TailTriggerTable[] = [
+  {
+    files: "test",
+    languages: ["jsts"],
+    match: "atoms",
+    foldCase: false,
+    spellings: [...tailCallHeads(JS_SKIP_HEADS), ...JS_SKIP_WORDS.map((word) => `.${word}`)],
+  },
+  {
+    files: "test",
+    languages: ["python"],
+    match: "atoms",
+    foldCase: false,
+    spellings: [...new Set([...PYTHON_DECORATORS.keys(), ...PYTHON_CALLS, ...PYTHON_RAISES, ...PYTEST_MARKS])],
+  },
+  { files: "test", languages: ["go"], match: "atoms", foldCase: false, spellings: [...GO_SKIPS] },
+];
 
 /** Whether a Python line opens a test: `def test_…`, `async def test_…` or `class Test…`. */
 export function opensPythonTest(text: string): boolean {

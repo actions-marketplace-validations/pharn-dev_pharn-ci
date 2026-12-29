@@ -1,5 +1,6 @@
 import { DEFAULT_MIN_AGE_DAYS, DEFAULT_MIN_WEEKLY_DOWNLOADS } from "../dependencies/settings.js";
 import { DEFAULT_INJECTION_SEVERITIES } from "../injection/policy.js";
+import { DEFAULT_SPEC_SEVERITIES } from "../spec/policy.js";
 import { byCodeUnit } from "../text.js";
 import type { PolicyFileBase } from "./agents.js";
 import type { IgnoredSetting, ResolvedPolicy } from "./resolved.js";
@@ -9,14 +10,15 @@ import type {
   PolicyCoverage,
   PolicyDependencies,
   PolicyDocument,
-  PolicyFlaky,
   PolicyInjection,
   PolicyProtectedPathsMode,
   PolicyRequiredHook,
   PolicySettings,
   PolicySetup,
   PolicySeverity,
+  PolicySpec,
   PolicyTestIntegrity,
+  SpecSignalId,
 } from "./types.js";
 
 /** `off < info < warn < block`. */
@@ -89,14 +91,19 @@ function union<T>(
   return [...(head ?? []), ...missingFromHead(head, base, key)];
 }
 
+/**
+ * The head's entries that the base has too, as written, each once; undefined when neither copy has the list. A copy
+ * without the list counts as an empty one: for a list that loosens a rule, an entry applies only when both copies name it.
+ */
+function namedByBoth(head: readonly string[] | undefined, base: readonly string[] | undefined): string[] | undefined {
+  if (head === undefined && base === undefined) return undefined;
+  const theirs = new Set(base ?? []);
+  return [...new Set(head ?? [])].filter((entry) => theirs.has(entry));
+}
+
 /** `true` when either copy says `true`; otherwise the head's value. */
 function eitherTrue(head: boolean | undefined, base: boolean | undefined): boolean | undefined {
   return head === true || base === true ? true : head;
-}
-
-/** `false` when either copy says `false`; otherwise the head's value. */
-function eitherFalse(head: boolean | undefined, base: boolean | undefined): boolean | undefined {
-  return head === false || base === false ? false : head;
 }
 
 const hookKey = (hook: PolicyRequiredHook): string => JSON.stringify([hook.event, hook.matcher ?? null]);
@@ -211,13 +218,8 @@ function uniteDocuments(head: PolicyDocument, base: PolicyDocument, ignored: Ign
     if (h !== undefined || Object.keys(out).length > 0) united.test_integrity = out;
   }
 
-  // flaky: a quarantine of false from either copy switches it off.
-  {
-    const out: PolicyFlaky = {};
-    put(out, "quarantine", eitherFalse(head.flaky?.quarantine, base.flaky?.quarantine));
-    if (base.flaky?.quarantine === false && head.flaky?.quarantine !== false) looser("flaky.quarantine");
-    if (head.flaky !== undefined || Object.keys(out).length > 0) united.flaky = out;
-  }
+  // flaky: its one key has no effect, so the head's is carried and nothing is compared.
+  if (head.flaky !== undefined) united.flaky = head.flaky;
 
   // policy: the rules are the strictest; `required` is head only.
   {
@@ -250,6 +252,16 @@ function uniteDocuments(head: PolicyDocument, base: PolicyDocument, ignored: Ign
       const cap = b?.[key];
       if (cap !== undefined && (h?.[key] ?? Infinity) > cap) looser(`agents.${key}`);
     }
+    put(out, "task_contract", strictest(SEVERITY_RANK, h?.task_contract, b?.task_contract));
+    if (belowBase(SEVERITY_RANK, "off", h?.task_contract, b?.task_contract)) looser("agents.task_contract");
+    // The exemptions of P16 loosen it, so an entry only the pull request's copy names does not apply and is named.
+    put(out, "task_contract_exempt", namedByBoth(h?.task_contract_exempt, b?.task_contract_exempt));
+    const baseExempt = b?.task_contract_exempt ?? [];
+    if (h?.task_contract_exempt?.some((glob) => !baseExempt.includes(glob)) === true) {
+      looser("agents.task_contract_exempt");
+    }
+    // Head only: a file may not set it.
+    put(out, "unattended_fixes", h?.unattended_fixes);
     if (h !== undefined || Object.keys(out).length > 0) united.agents = out;
   }
 
@@ -295,14 +307,29 @@ function uniteDocuments(head: PolicyDocument, base: PolicyDocument, ignored: Ign
     if (h !== undefined || Object.keys(out).length > 0) united.injection = out;
   }
 
+  // spec: the severities are the strictest.
+  {
+    const h = head.spec;
+    const b = base.spec;
+    const out: PolicySpec = {};
+    put(out, "signals", strictestRecord(SEVERITY_RANK, h?.signals, b?.signals));
+    for (const id of Object.keys(DEFAULT_SPEC_SEVERITIES) as SpecSignalId[]) {
+      if (belowBase(SEVERITY_RANK, DEFAULT_SPEC_SEVERITIES[id], h?.signals?.[id], b?.signals?.[id])) {
+        looser(`spec.signals.${id}`);
+      }
+    }
+    if (h !== undefined || Object.keys(out).length > 0) united.spec = out;
+  }
+
   return united;
 }
 
 /**
  * The `file:` policy a run applies, with the head copy the pull request carries united with the merge base's copy, key by
  * key: each setting a file may carry takes the stricter of the two copies (lists are unions, thresholds the higher, caps
- * the lower, severities the stricter), and the keys a file may not set (`coverage.exclude`, `coverage.root`,
- * `test_integrity.accept_label`, `policy.required`, `dependencies.registries`, `dependencies.allowed_hosts`,
+ * the lower, severities the stricter; of `agents.task_contract_exempt`, which loosens rule P16, only the entries both
+ * copies name), and the keys a file may not set (`coverage.exclude`, `coverage.root`,
+ * `test_integrity.accept_label`, `policy.required`, `agents.unattended_fixes`, `dependencies.registries`, `dependencies.allowed_hosts`,
  * `injection.exempt`) are the head's alone, so a base copy's never applies. A pull request that edits the file can
  * therefore only tighten what the check grades it by. The merge-base copy is applied for any key, whether or not the head
  * copy has its parent object.
@@ -318,7 +345,7 @@ function uniteDocuments(head: PolicyDocument, base: PolicyDocument, ignored: Ign
  * inputs can give `off`, below it). `test_integrity.signals.*` and `policy.rules.*` have no static default (the finding's severity is
  * the default), so they are compared where the finding is resolved, from `copies`.
  *
- * An app policy, a policy of source none, and a `file:` policy whose base is `absent`, `unreadable` or not read are
+ * A policy of source none, and a `file:` policy whose base is `absent`, `unreadable` or not read are
  * returned unchanged, with no records. Pure.
  */
 export function uniteFilePolicy(policy: ResolvedPolicy, base: PolicyFileBase | undefined): UnitedPolicy {

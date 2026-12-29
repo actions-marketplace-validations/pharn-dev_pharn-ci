@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to pharn-ci are recorded here. The format follows
+All notable changes to Pharn Guard (named pharn-ci through v0.13.0 and pharn-gate through v0.15.0) are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0, a breaking change bumps the minor version.
 Releases are cut by a maintainer; see [`docs/RELEASING.md`](./docs/RELEASING.md).
@@ -9,7 +9,1399 @@ Releases are cut by a maintainer; see [`docs/RELEASING.md`](./docs/RELEASING.md)
 
 ### Added
 
+- A docs page shows `pharn-guard check` as the stop condition of your own agent loop (CORE-695), with a shell script that CI
+  runs: commit every turn, pass `--base`, read the exit codes and the `fix` objects, and what the loop does not see. Nothing a
+  run does changes (`docs/loops.md`, `examples/loop/pharn-guard-loop.sh`).
+- [`docs/agent-pr-data.md`](./docs/agent-pr-data.md) (CORE-434): how often pull requests by coding agents weaken tests, in October and
+  December 2026, how often v0.18.0 blocks a pull request wrongly, and the nine-case benchmark. The pull request lists and the hand
+  review are committed, and `scripts/baserate-report.mjs` and `scripts/corpus-blocks.mjs` recount the tables. Nothing in the check
+  changes.
+
 ### Changed
+
+- The README title says Pharn Guard; it still said Pharn Gate, the name through v0.15.0. Nothing a run does changes (`README.md`).
+- The example prompts for the agent skills name the tool pharn-guard, not pharn-gate (`docs/agent-skills.md`).
+- The fix hint and the message of TI09 name the coverage config: "coverage counts the same files" and "coverage counts fewer files".
+  What TI09 finds does not change. `docs/LIMITS.md` now names two harmless `omit` changes that still block, a first coverage
+  config that omits `*/migrations/*` and an `omit` for third-party code the same change copies in, and says why.
+- The Action's `packages/action/dist/index.js` shrinks from about 2.89 MB to about 2.66 MB: it no longer carries the parts of
+  undici that nothing uses (WebSocket, EventSource, mocks, cookies, the cache). GitHub API requests go out as before, also
+  through a proxy. Nothing a run reports changes (`scripts/bundle.mjs`).
+
+- **The `policy` input is `never` by default** (it was `auto`), because the pharn.dev app is closed (CORE-1927). `policy: auto` still
+  works, means `never` and gives a notice; `policy: required` now fails the step, also with `fail-on-verdict: false`. For a policy of
+  your own set `policy: file:<path>`; what a policy file does is unchanged, but for the points under Removed.
+- Policy rule P10 is no longer emitted, and its default level is `none`: it reported a policy that could not be fetched
+  (CORE-1927). `policy.rules.P10` stays valid.
+- A `block` for SC02 and SC03 binds only a task contract that a reviewer approved with the label `pharn/contract-approved`
+  (CORE-1927). It also bound a contract the pharn.dev app served.
+- The text and the fix hint of `POLICY_OVERRIDE_IGNORED` say that settings of the policy file were not applied (CORE-1927). They
+  said that the policy's value applied and to check the workflow inputs, which was the app policy's case. When the message appears
+  does not change.
+- `pharn-guard test` always exits with the command's own code (CORE-1927). The Flaky section lists the failed tests and has no
+  quarantine counts; when the report holds fewer tests than there were failures (it keeps 200), the list says so.
+
+### Removed
+
+- **Everything that called the pharn.dev app, which is closed (CORE-1927).** Releases up to 0.18.0 sent the job's OIDC token to that
+  domain, and uploaded the redacted report there, whenever the job granted `id-token: write`. Now nothing is sent and no OIDC token
+  is asked for. Remove `id-token: write` from the job if no other step uses it. On 0.18.0 and older set `policy: never` and
+  `upload: never` ([Security](./SECURITY.md#releases-up-to-0180)). This is the one exception to the rule that no input, output or
+  flag is removed before 1.0 ([Releasing](./docs/RELEASING.md#inputs-outputs-and-message-codes)).
+  - The inputs `upload`, `upload-codeowners` and `app-url`. A workflow that still sets one runs and gets one notice; remove them. To
+    keep a report, store the file at `report-path` with `actions/upload-artifact`.
+  - The output `run-url`. It reads as an empty string.
+  - The org policy the app served, and with it what only that policy could do: lower or switch off a rule or signal, replace
+    `coverage.exclude` or `coverage.root`, name another accept label, allow registry hosts, exempt paths from the prompt-injection
+    scan. The inputs `exclude`, `coverage-root`, `accept-label` and `dependency-allowed-hosts` cover four of these. Nothing replaces
+    a lower rule or signal, or the exempt paths.
+  - The task contract the app served. Put the whole contract in the pull request description: a block with only a task id gives no
+    contract and one warning.
+  - The hold on unattended fixes (`agents.unattended_fixes`) and the `Pharn-Fix-Task` trailer. The policy key stays valid and does
+    nothing; `agents.protected_paths`, `agents.max_files` and P15 still apply to agent pull requests.
+  - The quarantine list, the app's and the CLI's `--quarantine-file` of `check` and `test`, which is now an unknown option (exit
+    `2`). A failed test no longer turns into exit `0`; skip or fix a flaky test in your runner. The policy key `flaky.quarantine`
+    stays valid and does nothing, and a pull request that loosens it is no longer told so in `POLICY_OVERRIDE_IGNORED`.
+  - The schemas `schema/upload-meta.v1.json` and `schema/fix-task.v1.json`.
+  - The message codes `POLICY_UNAVAILABLE`, `POLICY_KEYS_UNKNOWN`, `UPLOAD_TOO_LARGE`, `UPLOAD_CHANGES_OMITTED` and
+    `FLAKY_QUARANTINED_FAILURES` stay valid and are not emitted any more. The fields of Report v2 do not change.
+
+### Fixed
+
+- TI10 now reports a test script whose runner was replaced. `"test": "vitest run"` changed to `"test": "tsc --noEmit"` switched
+  the tests off with no finding. A script that ran tests and now runs only commands that run none (a type check, a linter, a
+  build, also through `npm run <name>`) is a finding at the mode's level, so a pull request that does this can now fail. One that
+  starts a command the check does not know, or can read in more than one way, is a warning. An honest change can be reported too;
+  the accept label turns the block into a warning, and the finding stays in the report (`docs/LIMITS.md`, What TI10 misses).
+- TI11 sees more ways to stop CI from running the tests while the test command keeps its words (CORE-1607). An honest
+  workflow change can now be reported where v0.18.0 said nothing; the accept label clears it, and `docs/LIMITS.md` lists what is
+  still missed.
+  - At the mode's level: a test command left in a heredoc, in a string or behind `exit 0`; a `shell:`, `working-directory:` or one
+    of `BASH_ENV`, `PATH`, `PYTHONPATH`, `PYTEST_PLUGINS` and `PYTEST_ADDOPTS` changed beside it, also through `$GITHUB_ENV`; a
+    pull request trigger whose `types` lose `opened` or `synchronize` or whose `paths` match no file; and `pytest` that became
+    `uv run pytest` where the root holds a file named `pytest`.
+  - `warn`: any `if:` added to a step or job that runs tests, another container or a runner GitHub does not host, a write to
+    `$GITHUB_PATH` before the tests, a branch filter without a usual default branch, `continue-on-error: ${{ true }}` and a timeout
+    such as `0.5`. A test command is followed to the step and job that run it now, so swapped job ids or step names hide nothing.
+- TI11 reads `poetry run -q pytest` as a test command (CORE-1607): removing it is reported, and adding the `-q` no longer blocks.
+- TI10 reports a console script named `pytest`, `tox` or `nox` that a change adds to `pyproject.toml` or points elsewhere, because an
+  unchanged `poetry run pytest` would start it (CORE-1607).
+- `pharn-guard check` prints a `config:` line on stderr when the config it reads from the working tree is not the committed one
+  (CORE-1607). The report, the verdict and the exit code do not change (`docs/cli.md`).
+- One new test no longer clears two removed ones (CORE-1607). A new test that already stands for a renamed or moved test of a file
+  the change keeps does not stand for a test of a deleted test file too, so TI01 keeps that file at the mode's level where it gave
+  `info` before. Folding two copies of a test into one this way blocks now; the accept label clears it.
+- TI03 reports a test that existed and is switched off in one of two ways it missed (CORE-1607): an option key in brackets
+  (`{ ["skip"]: true }`) and a callback that becomes a generator function (`function* () { … }`), whose body Vitest, node:test
+  and mocha never run. A `describe` whose callback becomes a generator reads as skipped. Jest does run a generator test, so there
+  the finding is a known false block (`docs/LIMITS.md`).
+- `TESTS_NOT_EXERCISING_CHANGES`, and org policy rule P15 with it, counts a JavaScript or TypeScript test that imports the changed
+  file through a `paths` alias (`@/cart`, `src/cart`) of the root `tsconfig.json` at the merge base. Before, a repository whose
+  tests import that way got the warning for every changed file. No alias counts when the change touches that `tsconfig.json`, or
+  when the test has a nearer `tsconfig.json` or `jsconfig.json`, one the change deletes or renames included. The message's last sentence names the aliases.
+- `TESTS_NOT_EXERCISING_CHANGES`, rule P15 and TI12 also resolve a bare import such as `src/cart` as a path under
+  `compilerOptions.baseUrl` of the root `tsconfig.json` at the merge base, when no `paths` pattern matches it, as TypeScript does
+  (CORE-1648). Before, such a test got a false "not imported" warning. TI12 can now warn where it was silent: on a new mock of a
+  changed file by such a path. Names of Node's built-in modules and names with a scheme (`https://…`) are left out, and the limits on aliases apply (`docs/LIMITS.md`).
+- TI02 no longer reports a JavaScript or TypeScript test as removed when it was renamed together with the value a
+  `toHaveAttribute` expects (`"href", "/about"` to `"href", "/settings"`) beside other new tests. The attribute's name, any
+  options after the value and the rest of the old test must stay (`docs/LIMITS.md`).
+- A `./X.js` specifier in a JavaScript or TypeScript test file now names `X.tsx` too, when there is no `X.ts`, and `./X.jsx` names
+  `X.ts` when there is no `X.tsx`, as TypeScript resolves them (CORE-1615). What a run reports changes in both directions.
+  Less: `TESTS_NOT_EXERCISING_CHANGES`, and org policy rule P15 with it, counts a changed test that imports such a file. TI02
+  reports a test removed with the export it called at `info`, not at the mode's level, when it imported the export this way, as it
+  does for `./X`. TI12 knows a base mock spelled this way, so it is not new when the change respells it, moves it from another
+  test file or points it at the module that took the export; nor is a base mock of `X.ts` respelled when `X.tsx` took an
+  export of it.
+  More: TI12 sees a new `vi.mock("./X.js")` of a changed `X.tsx`. With `X.ts` and `X.tsx` side by side, a base mock of an unchanged
+  or deleted `X.ts` no longer excuses a new mock of `X.tsx`, for `./X` too, which v0.18.0 missed. And TI02 keeps the mode's
+  level when the test imported an `X.ts` that the change deletes or renames away, a vendored one included, and `X.tsx` stays; for
+  `./X` it gave `info` there before (`docs/LIMITS.md`).
+- TI11 no longer blocks a pull request that moves a project from Poetry to uv for `poetry run pytest <args>` that became
+  `uv run pytest <args>`, and it reads a `run: |` or `run: >` block that holds one line as that line, so a respelling there is judged
+  like one in a one-line `run:`. The excuse needs the same arguments and a migration that shows nothing else `uv run` could
+  start; with an option after `uv run`, a `UV_` setting, a `working-directory`, a `[tool.uv]` table or a second line in the
+  block the finding stays. In both cases it also stays when the rest of the step, its job outside the steps or the workflow's `env:` or
+  `defaults:` changes, or when a pytest argument names a path the change touches (`docs/LIMITS.md`, What TI11 misses; `docs/THREAT-MODEL.md` residual 14).
+- TI11 no longer warns about `continue-on-error: true` on a new job or a new step that runs no test command and took over no
+  command and no action a changed workflow lost, such as a dependency audit added beside the tests. A workflow edit that only adds such
+  a job or step can now show `CONFIG_CHANGED_IN_DIFF` as a note, as it does without the key (`docs/LIMITS.md`, What TI11
+  misses).
+- TI02 no longer reports a JavaScript or TypeScript test as removed when the change renames it and gives it new expected
+  values beside other new tests of its `describe`. The new test must start with the whole old one, with only the literals of its
+  expected values changed, and nothing else may fit either test; TI03, TI05, TI06 and TI07 judge the two as a pair, as they judge a test
+  that keeps its name. So a rename that only edits an expected literal is now TI07's: it can fail a run that TI02 did not fail, under an
+  org policy that sets TI02 to `warn` or `off`, and it gives no finding under one that sets TI07 to `off`. Seen on a pull request outside this repository, which `test-integrity: block` failed. Python is
+  unchanged. `docs/LIMITS.md` says what still blocks and what passes.
+- A path that git writes in quotes and that holds an emoji or another character outside the Basic Multilingual Plane no longer
+  stops the run with `URIError: URI malformed`. It needs `core.quotePath=false` and a quote, a backslash or a control character
+  in the same path.
+- Ctrl-C, SIGTERM or SIGHUP during the base run of `pharn-guard test --swap-check` now ends that run, removes its temporary
+  worktree and git's record of it, and exits 128 + the signal's number with no swap report. The base run went on before, and the
+  worktree stayed (`docs/cli.md`).
+- The Python test index gets its script on stdin, not on the command line, where its 60 KB were past the 32,767 characters Windows
+  allows. Python test files could not be indexed there, which is an error in mode `block`. Windows is still not tested
+  (`docs/LIMITS.md`).
+
+### Security
+
+- A pull request can no longer turn the `DEPENDENCY_CHECK_INCOMPLETE` error into a warning with lockfiles near the 32 MiB cap on
+  both sides. git's output for the two sides went past a 64 MiB buffer, every manifest and lockfile then counted as `unavailable`,
+  and a change that D04 or D05 blocks could pass. The buffer now follows from the caps (`docs/THREAT-MODEL.md` row C9).
+- D05 now reads the dependency tables of `[tool.uv]` (`dev-dependencies`, `override-dependencies`, `constraint-dependencies`,
+  `build-constraint-dependencies`, `extra-build-dependencies`), the last one also in `[tool.uv.pip]`,
+  `[tool.poetry.requires-plugins]` and `[tool.poetry.build-constraints]`. A git or URL dependency there gave
+  nothing, where the same line under `[dependency-groups]` blocks. `dev-dependencies` is also compared with `uv.lock` (D04). A pull
+  request that changes one of these tables can now fail (`docs/LIMITS.md`, What dependency safety does not read).
+- TI03 now reports `__test__ = False` at module level, which switches off a whole Python test file, and an `__init__` or `__new__` added
+  to a test class with no base, which pytest then does not collect. Both passed before; the same `__test__` line in a class blocked.
+  Other spellings count too: `__test__ = []`, a tuple, `:=`, `__init__ = …`, an `if` or `try` around the line, or a base class of the
+  same file. One whose value cannot be read, or where the tests may still run in another class, is a warning.
+- TI03 sees more ways to switch off a Python test from outside its body. Reported now: a test replaced or deleted by a later line
+  (`test_x = None`, `del TestUser.test_x`, `setattr(…)`), defined again under an `if`, or given a skip mark or another `__code__` as an
+  attribute; `__test__` or a constructor set on a class or its base from outside; `__test__ = False` in a metaclass of the file, or set by a
+  decorator of the file; a module `__getattr__` that answers for it; a `run` in a `TestCase` that runs nothing; and
+  `raise pytest.skip.Exception(…)`. It follows a base class whose name is used again, `setattr` and `globals()` under another name, and marks kept in a
+  name or put around a `unittest.skip`. `self.skipTest()` is read wherever `pytest.skip()` is: in a `setUp`, and as a warning in a new test. A pull request that does one of these can now fail. `docs/LIMITS.md` lists what is a warning
+  and what is still missed.
+- TI03 only warns when a test class gains an `__init__` and a `TestCase` of the same file that inherits it has a `__test__` that may be
+  true (`TestDb.__test__ = HAS_DB`, or `__test__ = True` in its body): the tests may still run there. `del test_x.__test__` undoes an
+  earlier `test_x.__test__ = []`. A Python file that binds one long value to thousands of names is read in seconds; it reached the
+  30 s limit, and the check then failed without comparing any Python test file.
+- TI09 now reports pytest `addopts` options that run no test, such as `--setup-plan`, `--fixtures` and `--version`, as it does
+  `--collect-only`, and `--sw-reset`, which turns on `--sw`.
+- A small vitest, jest or playwright config whose `const` names stand for billions of values, or a very long pytest `addopts`, no
+  longer runs the check out of memory. Such a JS or TS config is refused as `too-large`, which TI09 reports at the mode's level.
+- A vitest, jest or playwright config that uses one long function many times no longer slows the check down: 20 KB of it took
+  about 19 seconds, and a larger file could hang the job. The function's `return` is now looked for once.
+- A JavaScript or TypeScript test file or test config of a few hundred bytes, such as `async(a=async(a=…`, no longer keeps
+  TypeScript's parser busy for minutes, and neither does a long run such as `export export …`. A file the parser would read over
+  and over is now refused as `too-large`, which fails the check in mode `block` for a modified test file or a changed config.
+- A test file or config that TypeScript's parser gives up on no longer makes the reading of the next file wrong, which could hide a
+  finding there, a TI09 block included. In one case the parser cannot be used again, after a deeply nested `function(…)` type: the
+  run then fails with an error when another such file is still to be read (`docs/LIMITS.md`).
+- Five more crafted vitest, jest or playwright configs no longer end the run with an error or take from 4 seconds to over 20: a long
+  shorthand property name, a long key under `coverage.thresholds`, a long name that starts with `___`, a long run of `{` in a list
+  entry, and a long function call.
+- A new config, or one that had no test settings before, no longer hides the settings it adds by being nested too deep to read:
+  TI09 reported only a warning. A JS or TS config is now refused past 200 levels, not at a depth that differed from run to run.
+- The check that no directory of a `--swap-report`, `swap-report` or `--task-contract` path is a symbolic link no longer skips
+  a path whose first directory has a name that starts with two dots, such as `..reports/`.
+- TI17 no longer blocks a test file that moves to Vitest's own way to add fixtures, `import { test as base } from "vitest"` and
+  `const test = base.extend({ … })` (CORE-1647). In the change that does so, `base.extend({ … }).skip`, `base.skip` and any other
+  value still block, and so do a chained `.extend(…).extend(…)` and a file that declares `base` again. The fixtures passed to
+  `extend` are not read (`docs/LIMITS.md`, What TI17 misses).
+
+## [0.18.0] - 2026-12-23
+
+This release adds, all optional: the task contract of a pull request (the `spec` input, `--task-contract`, the report's `spec`,
+`schema/task-contract.v1.json`) with SC02, SC03 and org policy rule P16; the app policy key `agents.unattended_fixes`; the commit trailer
+`Pharn-Agent`; `--agent-pr` for the CLI; and the `upload-codeowners` input. Not optional: five Codex setup kinds, whose tracked files are
+now listed and checked in every run (a committed secret in `.codex/hooks.json` fails the check), and the instruction folders of five more
+agents in the prompt-injection scan. It adds nine message codes: `POLICY_P16` and eight that start with `TASK_CONTRACT_`. Without the new
+inputs, flags and policy keys the report has no `spec`.
+The changes and fixes below change what a check finds: several make a change that passed before fail, and each says so.
+
+### Added
+
+- The contract that v1.0.0 will freeze is written down (CORE-482): which inputs, outputs, flags, exit codes, message codes, default
+  levels and schemas cannot change within a major version, how something is added, what is not frozen, and what happens to the
+  names `pharn-gate` and `pharn-ci`. It is not in force before 1.0. CI now fails when a frozen name or schema field is removed,
+  renamed or retyped, and when a report or upload of a released version no longer validates. The upload's version rule is
+  documented. Nothing a run does changes (`docs/RELEASING.md`, `docs/upload.md`).
+- Unattended fixes are held to their incident's fix task (CORE-481). The new app policy key `agents.unattended_fixes` applies to an
+  agent pull request that names an incident. The Action fetches the fix task its commits name (`Pharn-Fix-Task: <id>`) with one
+  `GET /api/v1/fix-tasks/<id>` that sends the OIDC token, the repository name and the id. Every changed path must then be in
+  the task's `allowed_paths` (SC03), a test must come with every changed source file, whatever its name (P15), the size caps apply
+  (P14; 25 files and 800 lines where the policy sets none; every file counts but a lockfile the task lists by its own path) and the agent's settings must not widen (P13), each as an error whatever else the policy sets.
+  Without a usable task the check fails with one `POLICY_P16` error, also while pharn.dev does not answer. So does a pull
+  request whose author or label shows an agent when GitHub does not give its commits, because whether it names an incident is then
+  unknown; the job needs `pull-requests: read`. A copy of the task in the pull request is never read. A policy file or `.pharn/ci.yml` cannot set the key. The report's `spec` gains `fixTask`. The
+  fix hints of P14 and SC03 are reworded, and P16's names the new page. Without the key nothing changes; an older version skips it in an app policy and refuses a
+  `file:` policy that holds it (`docs/unattended-fixes.md`, `docs/LIMITS.md`, `docs/THREAT-MODEL.md` D13 and residuals 62 to 65).
+- An agent that is not on the known list can declare its pull request (CORE-480): with the label `agent`, which already counted and
+  is now documented, or with the new commit trailer `Pharn-Agent: <id>`. The trailer makes `meta.isAgentPr` `true`, so org policy
+  rules P11, P13, P14 and P16 judge the pull request. The id of a known agent also sets `meta.agentHint` when no login or e-mail does; any
+  other value leaves it `null` and never reaches the report. Without the trailer nothing changes (`docs/policy.md`,
+  `docs/how-it-works.md`, `docs/LIMITS.md` §9, `docs/THREAT-MODEL.md` A5 and residual 22).
+- Org policy rule P16: an agent pull request must carry a valid task contract, from pharn.dev or in its description (CORE-477). It is
+  off until `agents.task_contract` or `policy.rules.P16` sets a level; the new `agents.task_contract_exempt` lists paths that need
+  none. Without a usable contract there is one `POLICY_P16` violation that says why. The rule turns the read of the contract on for every
+  pull request whatever the workflow's `spec` says, which for an app policy includes the `GET` of the task contract, and makes
+  `TASK_CONTRACT_UNUSABLE` an error where it blocks. In the CLI it needs `--agent-pr` and `--task-contract`. A policy that does not set
+  it gives the same report as before. An older version refuses a `file:` policy with the new keys and skips them in an app policy
+  (`docs/policy.md`, `docs/LIMITS.md`, `docs/THREAT-MODEL.md` A15, D11 and residual 61).
+- SC03: the change has to stay inside the paths of its task contract (CORE-476). With `spec: on` or `--task-contract`, each changed path
+  that no `allowed_paths` glob matches, or that a `protected_paths` glob does, is one finding in `spec.signals` and the comment's Spec
+  section, and one `TASK_CONTRACT_SC03` warning gives the counts. Lockfiles and generated files outside the
+  allowed paths are no finding and are counted; a protected path always is one, whatever its name.
+  `TASK_CONTRACT_SCOPE_NOT_CHECKED` says when nothing was compared. The new org policy key `spec.signals.SC03` sets the level like
+  SC02's, and also turns the read of the contract on (`docs/checks/spec.md`, `docs/policy.md`, `docs/LIMITS.md`).
+- A reviewer who is not the pull request's author can approve the task contract in its description with the label
+  `pharn/contract-approved` (CORE-476). An org policy's `block` for SC02 and SC03 then applies to that contract. A push does not end the
+  approval; a contract that changed after it, or an approval that cannot be read, is `TASK_CONTRACT_APPROVAL_UNUSABLE`, an error
+  under `block`. The author's own label and a bot's do not count (`TASK_CONTRACT_APPROVAL_IGNORED`). A run that reads a contract
+  now also reads the pull request's issue events and, only when a user ever used the label, the description's earlier versions with
+  one GraphQL query; `pull-requests: read` covers both. The report's `spec` gains `scope` and `approval`. An unreadable description now
+  fails the check under a `file:` policy's `block` too. The accept label can no longer be named `pharn/contract-approved`
+  (`docs/checks/spec.md`, `docs/THREAT-MODEL.md` D12 and residuals 57, 59 and 60).
+- SC02: every test a criterion of the task contract names has to be in the run's JUnit results and have passed (CORE-475). With
+  `spec: on` and `junit-paths` (CLI: `--task-contract` and `--junit`), a missing, failed, skipped or quarantined test is one
+  finding in the report's `spec.signals` and the comment's Spec section, with the ids of the criterion and the test, and one
+  `TASK_CONTRACT_SC02` warning. `TASK_CONTRACT_TESTS_NOT_CHECKED` says when nothing could be compared. The new org policy key
+  `spec.signals.SC02` sets the level and, at any level but `off`, turns the read of the contract on whatever the workflow's `spec` says, which for an app
+  policy includes the `GET` of the task contract. A pass in a JUnit file the repository tracks does not count, and the file is read after the others. A disabled or skipped GoogleTest test counts as skipped, and so does
+  a `todo` test of a changed JS/TS test file. `block` binds a contract from pharn.dev, or one a reviewer approved (CORE-476, above), and there missing or partly unread
+  JUnit results or an unreadable description fail the check; the author's own contract warns. Without a contract nothing changes. An older
+  version refuses a `file:` policy with the new key (`docs/checks/spec.md`, `docs/policy.md`, `docs/LIMITS.md`,
+  `docs/THREAT-MODEL.md` A9, A15, D11 and residual 58).
+- Pharn Guard can read a pull request's task contract: the task, its acceptance criteria with their tests, and the paths the
+  change may touch (CORE-473). The Action input `spec: on` reads one visible `pharn-task-contract` block from the pull request
+  description and, with `policy: auto` or `required` and `id-token: write`, asks pharn.dev for the task the block names; the
+  app's contract wins. That is one new `GET`, which sends the OIDC token, the repository name and the task id. The CLI flag
+  `--task-contract <path>` names a file instead. The report's new optional `spec` and a Spec section in the comment hold the
+  source, the task id and counts, never the contract's text. New: `schema/task-contract.v1.json` and the codes
+  `TASK_CONTRACT_UNUSABLE` and `TASK_CONTRACT_UNAVAILABLE` (`warn`). With the
+  input and the flag unset nothing changes (`docs/checks/spec.md`, `docs/LIMITS.md`, `docs/THREAT-MODEL.md` A15 and D11).
+- Five Codex project setup kinds (CORE-826): `codex-hooks` (`.codex/hooks.json`, any directory), `codex-agent`
+  (`*.toml` under `.codex/agents/`, any directory), `codex-rule` (`*.rules` under `.codex/rules/`, any directory),
+  `agents-skill` (files under `.agents/skills/`, any directory) and `agents-override-md` (`AGENTS.override.md`, any
+  directory). Check A7 scans `codex-hooks`, `codex-agent` and `codex-rule` for committed secrets; SI01 and SI02 check
+  command hooks in root and nested `.codex/hooks.json` (where, as in Codex, no project directory variable is set and
+  there is no exec form); P07 and SI01–SI03 read `AGENTS.override.md`, and P07 never compares it with the
+  `AGENTS.md` it replaces; PI04 and PI05 cover all five kinds. `AGENT_SETUP_FILE_EMPTY` leaves out an empty file of
+  a skill that is not Markdown (`scripts/__init__.py`, `py.typed`). `schema/report.v2.json` documents the additions while
+  leaving `schema/report.v1.json` unchanged (`docs/how-it-works.md`, `docs/LIMITS.md`, `docs/THREAT-MODEL.md` C4/C6/C8).
+- `pharn-guard check --agent-pr` declares the change an agent pull request, so org-policy rules P11, P13 and P14 run
+  under `--policy-file` (CORE-811). The flag only adds findings. The report names the evidence as a declaration by the
+  caller. The Action has no such input. A policy still comes only from a file inside the repository (`docs/policy.md`).
+- The Action input `upload-codeowners` (default `false`) lets the upload carry the CODEOWNERS rules of the default branch
+  (CORE-1163). With `true`, and only on a `push` run of the default branch, `meta.json` gets a `codeowners` section: path
+  patterns and `@user` or `@org/team` owners from the pushed commit, never a comment, or an e-mail address as either, at
+  most 1,000 rules and 192 KiB, with counts of what was left out. A line that cannot be sent cuts the rules above it, so
+  no path gets an overruled owner. A pull request run never sends it, and neither `.pharn/ci.yml` nor an org policy can turn it on. `schema/upload-meta.v1.json` gains the optional field. With
+  the input unset nothing changes (`docs/upload.md`, `docs/LIMITS.md`, `docs/THREAT-MODEL.md` D10).
+- The prompt-injection scan reads the instruction folders of Factory Droid, JetBrains AI Assistant, Kilo Code, OpenHands
+  and Tabnine (`docs/checks/prompt-injection.md` lists them, each with its source in `agentDirs.ts`). A change to one can
+  now give a finding it did not give before.
+- Docs: `docs/PRECISION.md` measures SC02 and SC03 (CORE-478) on the 24 newest feature pull requests of this repository, with
+  task contracts written by hand (`fixtures/spec-corpus/`, `scripts/spec-corpus-run.mjs`). Pull requests with a false signal:
+  SC02 4 of 24 (16.7 %), SC03 9 of 24 (37.5 %), each because the contract did not fit the work, none because the check compared
+  wrongly. Both stay at `warn`; a run over pull requests that a tool published with real contracts is still owed before either
+  may ship at `block`. Every finding is reviewed in `docs/precision/core-478/`.
+- Docs: `docs/what-it-proves.md` says where a model's review fits (CORE-479): it is advice beside the check. Pharn Guard
+  reads no review into its report, none changes the verdict or the exit code, and Pharn Guard never makes one a required
+  check. No behaviour changes.
+
+### Changed
+
+- The hint of D05 says what to do with a git dependency a team means to keep: a maintainer reviews the new commit and
+  merges over the check. The check itself is as strict as before.
+- Over the limit of 50 registry lookups, the packages a manifest declares are looked up before those only a lockfile shows.
+- Requirements files are read faster, above all the ones a change does not touch.
+- **Added binary test files now fail closed in `block` mode (CORE-1347).** An added (or renamed from a non-test path)
+  JS, TS or Python test file that git shows as binary (via `-diff`/`binary` in `.gitattributes` or a NUL byte, including
+  a NUL byte past git's 8,000-byte sniff window dropped by the source reader) now raises
+  `TEST_INTEGRITY_INDEX_UNAVAILABLE` at level `error` in mode `block` (matching modified test files since CORE-50,
+  `warn` in mode `warn`, exempt if `linguist-vendored` in base `.gitattributes`, and clearable on a PR with the accept
+  label). Repositories whose base `.gitattributes` marks test files `-diff` or `binary` will see added test files fail
+  in `block` mode unless cleared or marked `linguist-vendored`.
+- **TI13 now checks binary-marked JS/TS/Python source files (CORE-1347).** `selectSourceCopyPaths` now includes
+  binary-marked JS, TS and Python source files so `gatherSourceCopies` reads their committed git objects regardless of
+  `.gitattributes`: clean source files already marked `-diff` in base `.gitattributes` keep passing when their copies
+  can be read, ignore comments are caught as TI13, and source files that contain NUL bytes, cannot be read as UTF-8, or
+  pass the read's caps (524,288 bytes per file, 200 files or 16 MiB per side) fail closed with TI13
+  (`BINARY_CHANGES_DETAIL`) at the mode's level. So a large minified bundle marked `-diff`, or a real binary file with a
+  source extension such as an MPEG-TS video segment named `*.ts`, now fails TI13 in `block` mode on every change that
+  edits it: mark it `linguist-vendored` in the base `.gitattributes`, or clear the run with the accept label.
+
+### Fixed
+
+- TI17's shadow form reads the runner-name bindings a change adds from the parse of the head test file wherever that
+  parse is exact (no syntax error, no `<!--` or `-->`), not from the added line's text. A `var x, expect = …`, a
+  `;const expect = …`, a comment or a non-breaking space between `const` and `expect`, `const \u0065xpect`, a
+  destructured `let [expect] = …` or `const { expect } = …`, an `export const expect`, a `for (const expect of …)`, a
+  `class expect {}` and `const` with `expect = …` on the next line now block in mode `block`; they gave nothing before.
+  Where the merge base is read exactly too, a binding kept, moved or edited in place still gives nothing. A
+  `require` or `import()` of a runner module counts as the runner only for its property of the same name, or for the
+  module itself or its `default` where that is the runner of the name (`assert` from node:assert, also `.strict`;
+  `test` from node:test). So `const it = (await import("vitest")).it.skip`, `const it = require("vitest").it.skip`,
+  `const { skip: test } = require("node:test")` and `const assert = (await import("node:test")).default` block, on the
+  parse and on the line reader. A look-alike inside a block comment, an overload signature, and a runner `require` or `import()` written
+  over several lines or with parentheses are no longer reported (`docs/LIMITS.md`, "What TI17 misses").
+- TI17's shadow form no longer lets a change delete a line that only looks like a binding of a runner name (inside a
+  template, a string, a comment or a regular expression at the merge base) to excuse a real `const expect = …` it adds
+  elsewhere in the test file. A removed binding now accounts for an added one only where the merge base, parsed with no
+  syntax error and no HTML-like comment, starts a declaration on that line; a binding moved in a merge base that cannot
+  be read so, and a look-alike edited or moved inside a comment or JSX text, are now reported (`docs/LIMITS.md`, "What
+  TI17 misses").
+- Org-policy rules P03 (`setup.required_permissions_deny`) and P06 (`setup.required_hooks`) no longer report a missing
+  `.claude/settings.json` in a repository with no tracked Claude Code settings file (root or nested) and no tracked
+  Claude Code setup file, while failing closed when the diff deletes or renames a Claude Code file or is unavailable
+  (CORE-825; `docs/policy.md`, `docs/LIMITS.md`).
+- D04 no longer reports a direct dependency that a pnpm override replaces: the lockfile then records the override's value.
+- D04 no longer reports a `catalog:` dependency of yarn berry, whose lockfile records the range the catalog holds.
+- D05 accepts `gh:^1.0.0` in a `package.json` when `npm.pkg.github.com` is in `dependency-allowed-hosts`, as it does the
+  lockfile's entry.
+- A link to a directory that holds a link from an earlier change no longer fails the prompt-injection scan when that link
+  leads to text the scan has read (with a local diff).
+- TI17 now compares the two sides of positive equality assertions as parsed AST expressions for indexed JS/TS and
+  Python test files (with an upgraded single-line diff fallback when a file is unindexed, which also reads Python
+  keyword arguments), so replacing an expected value with the call under test and comparing by value
+  (`assert.deepStrictEqual(sub(3, 2), sub(3, 2))`, `expect(f(x)).toEqual(f(x))`, `assert f(x) == f(x)`,
+  `self.assertEqual(f(x), f(x))`) blocks in `block` mode (CORE-1245). Whitespace, comments, redundant grouping
+  parentheses, trailing commas, TypeScript type wrappers and multi-line formatting do not hide a match, while honest
+  oracle tests (`expect(fast(x)).toEqual(reference(x))`) and negated or mutating expressions are not flagged. An
+  identity form (`toBe`, `assert.strictEqual`, `is`, `assertIs`) on a call or a constructed value is not reported, since
+  it is as often an honest singleton or cache test (`expect(getInstance()).toBe(getInstance())`); so
+  `assert.strictEqual(sub(3, 2), sub(3, 2))` is left to `pharn-guard test --swap-check` (`docs/LIMITS.md`).
+  `docs/checks/test-integrity.md` and `docs/LIMITS.md` record the decision not to report arbitrary literal-to-expression
+  replacements as TI07.
+- TI13 now reports Node.js's own `node:coverage` comments that take lines out of the coverage report
+  (`/* node:coverage disable */`, `/* node:coverage ignore next */`, and counted `/* node:coverage ignore next <count> */`)
+  with a fixed Node.js detail sentence, while leaving `/* node:coverage enable */` quiet (CORE-1346). Only the spelling
+  Node.js reads is reported (a lower-case block comment with single spaces); a line comment, another letter case or
+  spacing, and `ignore next 0` leave nothing out of Node's report and stay quiet. In a new file, `node:coverage ignore
+  next` without a count is `warn`, while `node:coverage disable` and a counted `ignore next` keep the mode's level; `TI13_TAIL_TRIGGERS` includes `node:coverage` for the diff reader's long-line tail scan
+  (`docs/checks/test-integrity.md`, `docs/LIMITS.md`, `docs/output.md`).
+- Registry lookups no longer send the name of a dependency again when a `package.json` moves it onto an entry of yarn
+  berry's `catalog` and the `yarn.lock` is updated: a registry entry is judged as that dependency with another spec
+  (CORE-1364).
+- D04 no longer reports a direct dependency that a pnpm override `parent>name` replaces when `parent` is the project's own
+  name in its `package.json`, as pnpm applies it (CORE-1364).
+- TI12 now resolves non-relative JS/TS mock specifiers through the merge-base root `tsconfig.json` `compilerOptions.paths`
+  (JSONC, first substitution, no `extends` without own `paths` and `baseUrl`), and reads `jest.setMock`,
+  `jest.unstable_mockModule`, `mock.module` / `<id>.mock.module` (`node:test`) and single-argument literal
+  `require.resolve(…)` as module mocks (CORE-1355).
+- TI17 no longer reports an always-true assertion that stands only inside a string or template literal of a test file
+  read with test sources: a JS/TS file the test index parsed with no syntax error (the parser's own string tokens) or a
+  Python file (a lexer over its head text that follows f- and t-strings and their format specifications; not for a head
+  with a lone carriage return or a non-UTF-8, non-Latin-1 encoding declaration, nor a JS/TS head holding
+  Node's `<!--` or `-->` comments), while a real
+  assertion on the same line after a string, or inside a `${...}` or `{...}` replacement field, is still reported. A file
+  read from the diff alone (compare-API diff, `pr-number` mode, shallow checkout) is read whole, as before: a reader of
+  diff lines cannot tell a regular expression, JSX text or a hunk that starts inside a string from code, and guessing
+  would let a pull request hide a real assertion, so such a string is still reported. The self-comparison
+  fallback reads CORE-623's quoted subscript key only when its quote is the first on the line. TI17's
+  wildcard form now reads every `.toBe(`, `.toEqual(`, `.toStrictEqual(` and `assertEqual(` on a line, not only the
+  first, so `expect(b).toBe(5); expect(a).toEqual(expect.anything())` replacing `expect(a).toEqual(6)` is reported, and
+  a removed line counts as replaced when any of its openers has an expected value that is not the wildcard.
+  `docs/LIMITS.md` names the string limits of the other line-reading test-integrity rules (CORE-1350; no schema or
+  message-code change).
+
+### Security
+
+- D04 compares the hash of a package wherever a lockfile installs it, and reports one that is gone or is replaced by one of
+  a weaker algorithm. Formats and cases where the package manager leaves the hash out itself are in `docs/LIMITS.md`.
+- `pnpm-lock.yaml`: another package under a declared name, a new lockfile beside a member of a workspace and a key that
+  names two registries no longer go without a finding. In a `yarn.lock`, D05 judges an entry off the registries that takes
+  over a range from a public one.
+- The catalogs of a `.yarnrc.yml` and the `packageExtensions` of a `pnpm-workspace.yaml` are judged like the dependencies of
+  a `package.json` (D01 to D03 and D05). One the check cannot read fails it.
+- A manifest, lockfile or `pnpm-workspace.yaml` that is a symbolic link is no longer read as the file it leads to: a
+  change that makes one a link, or edits what it leads to, is named in `dependencies.unread` and fails the check.
+  Commit the file itself under its own name. A lockfile entry whose public registry URL names another package, or is spelled so that the package cannot be told, is D04.
+- The requirements lists that `[tool.setuptools.dynamic]` names in a `pyproject.toml` are judged, and a requirements file in
+  an encoding that can hide what it includes is unread.
+- The prompt-injection scan follows links of an earlier change by their targets when a new link leads to them.
+- **Isolate `git diff` from untracked/ignored `.gitattributes` and external attribute files (CORE-1347).** Local
+  `git diff` calls now strip `GIT_ATTR_SOURCE` from the caller's environment, set `GIT_ATTR_NOSYSTEM=1`,
+  `-c core.attributesFile=/dev/null`, and `-c core.bigFileThreshold=512m`, and pin attribute lookup to the
+  committed head tree (`GIT_ATTR_SOURCE=<head>` on git 2.41+ and `-c attr.tree=<head>` on git 2.43+), so an untracked `.gitattributes` listed in
+  `.gitignore` (with clean `git status`) can no longer hide `AGENTS.md` or other files from the diff or injection scan.
+- **Scan attribute-hidden non-Markdown text files for prompt injection (CORE-1347).** When an attribute (`-diff`
+  or `binary`) hides a non-Markdown file, `gatherSources` checks its HEAD blob for a NUL byte in the first 8,000 bytes
+  (git's own test for binary content) and streams `git diff --text` for the paths that pass, so PI01 and PI03 still
+  scan their added lines; bytes that are not valid UTF-8, or a NUL byte further in, are read as replacement characters,
+  so a planted byte cannot hide the file (clean base-marked files keep passing; Markdown and agent instruction files
+  continue to fail closed with `INJECTION_TEXT_UNSCANNED`). A file with a known non-text extension (`notes.pdf`) is read
+  too, in a budget of its own, when the change's own attribute marks it or the path it was renamed from and the base
+  branch's does not (on git before 2.40, which cannot read the attributes, whenever the base branch does not mark it
+  and its committed copy is text); one too large to read whose first 8,000 bytes hold a NUL byte is left alone. A
+  file whose committed copy could not be read (over a cap of the read, an unsafe path, git could not read it) or that
+  the `git diff --text` failed or did not show is named in `INJECTION_TEXT_UNSCANNED`, and so is a text file (not one
+  with a non-text extension) that a diff from the compare API or PR-number mode hides, so padding the read cannot push
+  a file an attribute hides out unseen. The message is an error, as for an agent file, unless the
+  merge base's own attributes already mark the file (asked of `git check-attr --source=<merge base>`, which needs git
+  2.40 or later) and it was not pushed past the read's shared 200-file or 16 MiB budget, or the diff did not come from
+  local git: then it is a warning. An attribute the pull request adds, or files it adds to pad the read, cannot lower
+  its own check, and a run of the CLI from a subdirectory judges the same files as one from the top.
+- Every git read in `node-io` (CLI and Action: `runGit`, `streamGit`, `runGitBatch` and `runGitWorktree`) now passes
+  `-c core.fsmonitor=` so a repository's, worktree's or environment's configured `core.fsmonitor` command does not run
+  (`CORE-1291`; `docs/THREAT-MODEL.md` C1, C13, `docs/LIMITS.md` §1).
+- TI03 now reports a JS/TS test registered in a loop or table call over a filtered table (`for (const r of rows.filter(...)) test(...)`,
+  `rows.filter(...).forEach(...)`, `test.each(rows.filter(...))`, an empty `[]` or ternary `cond ? a : b` loop iterable,
+  or a single-bound same-file `const` holding one) as a conditional skip (`warn`), both when wrapping an existing test
+  and when added on a new line (`CORE-1291`; `fixtures/test-integrity/TI03/warn-filtered-loop/`, `docs/LIMITS.md` "What
+  TI03 misses"). It also reports a test moved into a filtered loop that was already there, a filter narrowed on a
+  predicate line or in a same-file predicate it names, and a filter added around a test that was already conditionally
+  skipped; it reads `??`/`||`, empty `.slice`, `.flatMap` used as a filter, `new Set`/`new Map`, `{ length: 0 }`,
+  `for` loops that never run, single-bound `let` tables and named callbacks of a filtered `.forEach`, and a `while`
+  loop around a test is a guard like an `if`. A new test added to a filtered loop the change left alone is no longer
+  reported (`fixtures/test-integrity/TI03/warn-moved-into-filtered-loop/`, `warn-filter-predicate-line/`,
+  `warn-filtered-loop-skipif-base/`, `pass-new-test-in-existing-filtered-loop/`). A filter edit that only changes
+  comments or layout, or adds a row to a ternary table, is not reported; a test moved from one filtered loop into
+  another, a predicate edited up to four calls away, a test in a function a filtered loop calls by name, and an `if`
+  added inside an existing `if` or `while` are; the tests of one loop share its filter data, so a file with many
+  nested loops no longer costs memory per test (`filtered-forms/`, `unfiltered-forms/`, `warn-moved-between-filtered-loops/`,
+  `warn-predicate-two-hops/`, `warn-if-inside-existing-if/`, `pass-filter-predicate-comment/`). Each filter part is
+  compared by its own tokens with the filters around the same test at base, so an edit elsewhere on its line, a
+  renamed loop variable or a trailing comma gives nothing, while a spread filtered inside a ternary table or a filter
+  edited to read like another is reported; a helper also called outside the filtered loops, or declared twice, is not
+  followed; three more `flatMap` drop shapes are read; and a helper nested in filtered loops no longer costs memory with
+  the cube of the depth (`warn-spread-filter-in-ternary-branch/`, `warn-filter-edited-to-match-another/`,
+  `pass-helper-also-called-plainly/`, `pass-ternary-one-line-row-added/`). A filter is compared as the whole call, the
+  table it is called on included, so emptying, swapping or slicing that table is reported; predicates an arrow
+  callback calls are followed; only a call that surely runs stops a helper from carrying a filtered loop's filters; a
+  `flatMap` that fills and returns a local array is no filter; and a table part over 64 KiB is not tokenized
+  (`warn-filter-receiver-*`, `warn-helper-*`, `warn-predicate-in-arrow/`).
+- TI10 now checks every copy of a repeated `"scripts"` or script key in `package.json`, each against the base copy of
+  the same role (the first, which `node --run` runs, and the last, which npm and pnpm run), so a weakening of either is
+  not hidden behind the other, and TI11 declines to resolve scripts from a `package.json`
+  with duplicate script keys (`CORE-1291`; `docs/THREAT-MODEL.md` C2, `docs/LIMITS.md` "What TI10 misses"). TI10 also
+  reports a `pretest` or `posttest` that now runs nothing (`""`, `null`, `true;`, `exit`, `exit 0 # x`, `echo skipped`)
+  or can no longer fail (`pnpm lint || true`) as removed, and no longer reports removing one that ran nothing or whose
+  commands moved into the `test` script, joined by `&&` alone; a comment is cut off before a hook is read, so
+  `"test": "vitest run # && pnpm lint"` no longer reads as holding a removed `pretest`
+  (`fixtures/test-integrity/TI10/block-pretest-*`, `pass-noop-pretest-removed/`, `pass-pretest-moved-into-test/`).
+  Hooks are split as `sh` splits them, so a `#` inside quotes is no comment, and the diff-line fallback decodes JSON
+  escapes as the `scripts` object does (`block-pretest-quoted-hash-removed/`, `block-pretest-unicode-hash/`,
+  `pass-pretest-banner-added/`, `pass-pretest-moved-*`).
+
+## [0.17.0] - 2026-12-20
+
+This release adds, all optional: the swap check (`pharn-guard test --swap-check`, the `swap-report` input and `--swap-report`, the report's
+`swapCheck`), org policy rule P15, the incidents a pull request fixes (`meta.fixes`), and `schema/fix-task.v1.json`. It adds four message
+codes (`SWAP_CHECK_RESULT`, `SWAP_REPORT_UNUSABLE`, `POLICY_P15`, `INJECTION_TEXT_UNSCANNED`). Without the new flags, input and policy key
+the report has none of the new fields, and the reports of the golden fixtures are byte-identical to 0.16.0's apart from `tool.version`.
+The review fixes below change what a check finds: several make a change that passed before fail, and each says so.
+
+### Added
+
+- `schema/fix-task.v1.json` defines the fix task once, for a production incident (written by pharn-app) and for a
+  finding of a report (written by pharn-loop's converter); pharn-loop reads both. `source` decides which closed
+  variant applies, every string has a grammar or a length cap, free text appears only in a nonce-fenced `untrusted`
+  list (at most 3 items of 512 characters), `may_push_default_branch: true` is refused, and the fix-task and incident
+  ids follow `^[A-Za-z0-9_-]{1,64}$`. `docs/fix-task.md` says who writes and reads it and lists each field;
+  `fixtures/fix-task/` holds the accepted and refused examples. The Action and the CLI do not change (CORE-798).
+- The report's `meta` and the upload's `meta.json` name the incidents a pull request fixes, as `fixes` (CORE-469):
+  the ids of the `Pharn-Incident: <id>` trailers of its commits and of its `pharn/incident-<id>` labels, read
+  only on a `pull_request` or pr-number run, with the bounds of the `Co-authored-by` reader. An id is 1 to 64 ASCII
+  letters, digits, `_` or `-`; any other value is dropped. At most 10 distinct ids (label ids are kept first, then trailer ids), sorted; ids are case-sensitive; the key is absent when the
+  pull request names none, on a push run and in the CLI. `schema/report.v2.json` and `schema/upload-meta.v1.json` gain
+  the optional field. A claim only links the run to an incident on pharn.dev and changes no verdict; it appears
+  nowhere but `report.json` and `meta.json` (`docs/output.md`, `docs/upload.md`, `docs/LIMITS.md` §9,
+  `docs/THREAT-MODEL.md` A5).
+- The swap check (CORE-786): `pharn-guard test --swap-check --swap-base <ref> --swap-report <path> --junit <glob> --
+  <command>` runs the command, then runs the pull request's added or changed test files again on the base code, in a
+  temporary git worktree at the merge base with the changed test and support files written in from HEAD and the head's
+  `node_modules` linked in (workspace packages re-linked to the base tree; for pytest the base tree first on
+  `PYTHONPATH`). Only those files run there (vitest, jest and pytest commands). It reads the base JUnit per case and
+  writes `proof`, `tests-do-not-detect-change`, `no-proof` or `not-applicable`, with each case's outcome
+  (`assertion-failed`, `exception-failed`, `passed`, `cannot-run`, `indeterminate`), to the report file, and prints one
+  summary line; the exit code stays the command's. `--swap-head-junit` is a base-only mode for a caller that ran the
+  head itself (CLI only). `pharn-guard check --swap-report <path>` (an empty path exits `2`) and the Action's new
+  `swap-report` input read the file into the report's new optional `swapCheck`, with the new codes
+  `SWAP_CHECK_RESULT` (info) and `SWAP_REPORT_UNUSABLE` (warn). A `proof` is evidence for a reviewer, never a pass:
+  the verdict does not change with it (`docs/output.md` Swap check, `docs/cli.md`, `docs/action.md`, `docs/LIMITS.md`
+  Swap check, `docs/THREAT-MODEL.md` A13, C13 and residual 53). The check removes its base tree without `git worktree prune`, which acts on the whole repository and would drop the
+  record and the index of any other worktree whose directory is missing at that moment, one of your own that was moved
+  away or sits on a disk that is not mounted. It removes git's record of its own base tree only (and of any worktree
+  added inside the directory made for it), by the path exactly as git recorded it, so the record also goes when its
+  directory is already gone or `$RUNNER_TEMP` runs through a symbolic link. It deletes the tree's directory itself, at the
+  real path it had when it was made, and never asks git to remove the tree by another spelling: with `$RUNNER_TEMP` through
+  a link (or the macOS temp directory), git followed a link the base run left at the tree's path and deleted a user's
+  worktree. A relative `$RUNNER_TEMP` is resolved from the current directory before the tree is made. pharn-loop
+  (CORE-685), which sets `$RUNNER_TEMP` and cleans its own worktrees without pruning, needs this (`docs/cli.md`,
+  `docs/THREAT-MODEL.md` C13). Without the flags and the input every report is
+  byte-identical.
+- Org policy rule P15, a fix pull request must change a test that exercises what it changes (CORE-470; a named
+  exception to the feature freeze, DECISIONS 2026-12-16). Off by default: `policy.rules.P15` (`block`, `warn`, `info`
+  or `off`) turns it on, so a policy that does not set it gives the same report as before. It ships at `warn` only:
+  on the precision corpora it would falsely block more than 1 % of pull requests, so `block` is accepted and applies as
+  `warn`, and the message says so (`docs/PRECISION.md`). A pull request that names an
+  incident (`meta.fixes`) gets one `POLICY_P15` violation, with the path and the fix kind `add-test`, per changed
+  source file the tests-exercise check asks about that no test file it adds or modifies imports directly while keeping
+  or raising its assertion count; for a change that asks about a source file it fails closed when the diff or the test
+  files could not be read (a docs, config or test-only change gives nothing). A `file:` policy
+  the pull request edits applies the stricter of its base and head values. A swap report's result is evidence: `proof`
+  satisfies P15 for the whole pull request (even an integration test with no direct import), `tests-do-not-detect-change`
+  is a violation even with the import and the assertion count; a `proof` is never a pass by itself (it can be forged by
+  a test written to fail on the base), and a `proof` of the base-only mode does not count. New message code `POLICY_P15`;
+  `schema/policy.v1.json` accepts the key (`docs/policy.md`, `docs/output.md`, `docs/LIMITS.md` "What P15 misses",
+  `docs/THREAT-MODEL.md` A5).
+
+### Changed
+
+- P15 fails closed when a pull request that names an incident edits the `file:` policy whose copy at the base commit
+  cannot be read (PR-number mode, a compare-API diff, a copy that does not parse): the base value is unknown, so P15
+  judges the pull request at its strictest level (`warn` in this release) whatever the pull request's copy sets, and
+  one more path-less violation says why. Before, deleting `policy.rules.P15` from the copy the pull request carries
+  turned P15 off unnoticed in those runs (the open finding of PR #408's second review; CORE-470). A repository that
+  never set P15 can now get P15 findings on such a pull request (`docs/policy.md`, `docs/LIMITS.md` "What P15
+  misses", `docs/THREAT-MODEL.md` residual 29).
+
+### Fixed
+
+- A `pnpm-lock.yaml` with a package whose deprecation message has several lines is no longer reported unreadable, which
+  failed the check. The name in an old lockfile's key with peers (`/foo/1.0.0_react@17.0.2`) is read as `foo`, so a
+  private package is kept out of the public lookups there too.
+- `"node": "runtime:24"` in a `package.json` is no longer D05: pnpm downloads `node`, `deno` and `bun` itself when their
+  spec starts with `runtime:` (`tool:` in pnpm 12), and the lockfile's archive URLs are judged instead. The same spec
+  under any other name is still D05.
+- `pnpm-lock.yaml`: a package with a peer dependency that a project links from a directory itself is no longer D05.
+- D04 no longer says that a berry `yarn.lock` does not record a dependency with a relative path, such as a patch at
+  `./fix.patch`: yarn writes the header with the manifest's own workspace added, which now counts (`docs/LIMITS.md`).
+- With `npm.jsr.io` in `dependency-allowed-hosts`, a `jsr:` package no longer gives D05 in a berry `yarn.lock`. Its entry
+  is judged by the archive URL it records.
+- D05 no longer reports a package in a yarn classic lockfile, from a private registry for example, when only the ranges
+  that ask for it change. A new version, URL or name is still D05.
+- The tests-exercise check (`TESTS_NOT_EXERCISING_CHANGES`, and P15, which reads it) resolves the bare `.` and `..`:
+  a test that imports its directory's `index.ts` with `from '.'` or `from '..'` now counts as exercising it. A
+  specifier whose last segment is `.`, `..` or empty names a directory, as Node and TypeScript read it, so only its
+  `index` file counts. TI12 shares the resolver, so `vi.mock('..')` of a changed directory index is now a TI12
+  warning. TI02's subject-gone rule shares it too: it still reads only `./` and `../` imports, but `'./'` and `'../'`
+  now name only the directory's index, and one that lands on the repository root names its `index` file (CORE-470; `fixtures/exercise/pass-dot-index`, `pass-dot-dot-index`, `warn-dot-sibling`,
+  `fixtures/test-integrity/TI12/warn-dot-dot-specifier`).
+- A Python test's import now also resolves under every directory that holds a top-level package (a directory with an
+  `__init__.py` whose parent has none, from the tracked files, such as langchain's `libs/core/` and pydantic's
+  `pydantic-core/python/`) and under the test file's pytest base directory (the first directory upward from it with no
+  `__init__.py`), not only at the repository root and under `src/`. Of several roots of one package name only the
+  nearest count, so a test in `services/b/` never reaches `services/a/app`. A module built into the interpreter (`sys`,
+  `time`, `gc` and the others of `sys.builtin_module_names`) reaches no file, so a `sys.py` the change edits is not
+  exercised by a test that imports `sys`, at the root as anywhere (CORE-470; `fixtures/exercise/py-pass-package-root`,
+  `py-pass-basedir`, `py-warn-namespace-root`, `py-warn-other-root`, `py-warn-builtin-sibling`).
+- With both fixes the precision corpora were measured again for P15: it would falsely block 2.7 % of the TypeScript
+  pull requests (6.3 % before) and none of the Python ones (5.2 % before), so P15 still applies `block` as `warn`. No
+  test-integrity signal changed in any of the 1,200 pull requests (`docs/PRECISION.md` "P15 after the resolution
+  fixes", `docs/precision/core-470-rerun/`).
+- `pharn-guard check --base ""` (what `--base "$BASE"` gives when `BASE` is unset), `--base=` and a `--base` of only
+  spaces exit `2` with `--base must not be empty` before any git call (CORE-1250). An empty base made git diff
+  `...HEAD`, which it reads as `HEAD...HEAD`: an empty diff that passed as `NO_COVERABLE_CHANGES` with exit `0` whatever
+  the change, with or without a threshold. A named `--base` that git cannot resolve to a commit now exits `2` before the
+  diff, as `docs/cli.md` already said, with `could not diff against "<base>": git cannot resolve it to a commit`. The
+  diff used to run with the name as written: `--base ':/<text>'`, a search of the commit messages, was read by
+  `git diff` as the newest commit whose message matched, HEAD itself when the last one matched, and passed as
+  `NO_COVERABLE_CHANGES`; against an older commit the change was measured, but the test and test-config files were not
+  read from git, so `TESTS_NOT_EXERCISING_CHANGES` and the other test-integrity signals that read them were lost.
+  Without `--base` the fallback (`origin/main`, `origin/master`, `main`, `master`) is unchanged.
+- An lcov `DA` record with an empty or whitespace-only hit count (`DA:2,`, `DA:2,,<checksum>`, `DA:2, ,<checksum>`)
+  is now skipped, as `DA:2` without the comma already was, and counted in the `COVERAGE_LINES_SKIPPED` message of a
+  report where diff coverage was computed. It was read as 0 hits, so the line counted as uncovered: a diff that adds
+  lines 1 and 2 with `DA:1,1` and `DA:2,` reported 50% and failed a threshold of 80, and now reports 100% on one
+  coverable line and one skipped record. A report whose `DA` records all have an empty count is `COVERAGE_FILE_EMPTY`,
+  with no `COVERAGE_LINES_SKIPPED` message. An explicit `DA:2,0` is still an uncovered line, also next to a `DA:2,` for
+  the same line. Cobertura already dropped a blank `hits`. No new message code (`docs/LIMITS.md`, "Malformed lcov
+  lines are skipped and counted") (CORE-1255).
+- An app policy that runs P01 at `warn` or `info` no longer lowers the agent setup the workflow or `.pharn/ci.yml`
+  requires (CORE-1251). With `require-agent-setup: true` and `expect-agent-setup: gemini` in the workflow and an app
+  policy that expects cursor with `policy.rules.P01: warn`, a repository with only `CLAUDE.md` warned although Gemini
+  was mandatory (adding `AGENTS.md` for Cursor then made the same Gemini requirement fail); when that policy also set
+  `setup.require: true`, a repository with no setup file passed with a warning. P01 now reports the policy's own
+  requirement in its own `NO_AGENT_SETUP_FILES` and `AGENT_SETUP_EXPECTED_MISSING` messages, marked with the new
+  optional message field `rule: "P01"`, at the rule's level; the run's own requirement keeps its unmarked message at
+  the settings' level, so either code can appear twice. That level counts the policy's `setup.require`, which
+  `applyPolicy` folds into the settings: under an app policy with `setup.require: true` and P01 at `warn` or `info`, a
+  missing tool the workflow or `.pharn/ci.yml` expects without requiring setup is now an `error`, as it already was
+  when P01 flagged no tool; before, a P01 finding for any expected tool put every missing tool at P01's level, so such
+  a run now fails. `applyPolicy` returns the requirement before the policy as `agentSetupBeforePolicy`, and the Action
+  and the CLI pass it to `check()`. A report with no P01 finding is unchanged (`docs/output.md` Setup messages per
+  source, `docs/policy.md`, `docs/LIMITS.md` "What P01 misses", `docs/THREAT-MODEL.md` residual 8).
+- The PR comment and the job summary no longer hide the error that fails a run when org policy rule P01 also warns
+  (CORE-1253). With no agent setup file, `require-agent-setup: true` in the workflow and an app policy that expects
+  cursor with `policy.rules.P01: warn`, `report.json` failed with `NO_AGENT_SETUP_FILES`, but the Messages section left
+  out every `NO_AGENT_SETUP_FILES` and `AGENT_SETUP_EXPECTED_MISSING` message whenever the Policy section had any P01
+  finding, so only the P01 warning was shown. Messages now leaves out only a message marked `rule: "P01"` whose P01
+  findings the Policy section lists at the same level; the run's own setup messages always show, and so does a P01
+  message whose finding is cut to fit the comment. `report.json`, the verdict and the message codes are unchanged
+  (`docs/output.md` Setup messages per source).
+- The PR comment and the job summary no longer hide an org policy rule's message when the Policy section lists none of
+  that rule's findings (CORE-1253). The Messages section left out every rule message (`POLICY_P02` to `POLICY_P15`)
+  whenever the report had a policy, but the Policy section lists at most 20 findings, blocks first, and fewer when the
+  Action shrinks a comment that is too large: at the smallest size it lists none, so the comment of a run that failed
+  on P08 named no rule and gave no hint, and with 20 blocking P08 findings a P09 warning past them was only counted and
+  `POLICY_P09` was hidden. A rule's message is now left out only while the Policy section lists at least one finding
+  of that rule. `report.json`, the verdict and the message codes are unchanged (`docs/policy.md`).
+
+- A D04 lockfile-drift finding whose lockfile sits under a long directory path no longer writes a `detail` over the 300
+  characters `schema/report.v2.json` allows, which made the report fail validation at
+  `/dependencies/signals/<n>/detail`. When the detail would pass 300 characters (counted as code points, as the schema
+  counts them), the lockfile path in it drops its start, which repeats the start of the finding's `path`, and shows
+  `…/`, then as many of its last directories as fit, each whole, and its file name, so the detail still says which
+  directory holds the lockfile (beside the manifest or a workspace root above it). The fixed words, the severity, the
+  finding's `path` (the manifest, in full), the name, the version and the `DEPENDENCY_D04` message are unchanged, and a
+  detail that fits is unchanged. Every dependency signal's detail is also cut to 300 characters as a last guard. The
+  same failure mode in TI14: a threshold written with more than 40 characters (`70.` and hundreds of zeros) is shown in
+  the detail as the number the config reads, or, when that number does not fit in 40 characters either, cut to 40
+  characters with `…` (CORE-1257).
+
+- The CLI run from a subdirectory with `diff.relative=true` in the git config now measures the whole change
+  (CORE-1249). git listed only that directory's files, named from it (`src/report.ts`), so nothing matched the
+  coverage report's repository paths (`packages/core/src/report.ts`) and an uncovered change passed with
+  `NO_COVERABLE_CHANGES`; the test-integrity checks, the choice of the config copy and the swap check saw only that
+  directory too. The diff of the change and the swap check's `git diff --raw` now pass `--no-relative`, so every
+  changed file is named from the repository root wherever the command runs. Pharn Guard needs git 2.30 or later: it
+  resolves the base with `git rev-parse --end-of-options`, which git 2.30 added (`docs/LIMITS.md` §1 says what an
+  older git does).
+- The diff of the change and the list of tracked files no longer change with the git config or the environment of
+  the machine (review of CORE-1249). The diff now passes `-O/dev/null`, `--inter-hunk-context=0`, `--no-textconv`,
+  `--submodule=short`, `--ignore-submodules=none`, `--diff-algorithm=myers`, `--indent-heuristic` and `-l1000`, and
+  git runs without `GIT_DIFF_OPTS`, `GIT_GLOB_PATHSPECS`, `GIT_ICASE_PATHSPECS`, `GIT_LITERAL_PATHSPECS` and
+  `GIT_NOGLOB_PATHSPECS`. Before, `diff.interHunkContext` or `GIT_DIFF_OPTS` with `diff.suppressBlankEmpty` put an
+  empty line in a hunk, and the added lines after it were dropped. `diff.algorithm`, a driver's algorithm that
+  `.gitattributes` picks, or `diff.indentHeuristic=false` moved the added lines. `diff.submodule=diff` listed a
+  submodule's files as the repository's. `diff.ignoreSubmodules` or `ignore = all` in `.gitmodules` hid a submodule
+  change. `diff.orderFile` reordered the files, and the prompt-injection scan spends its added-text budgets in diff
+  order, so it chose which file `INJECTION_TEXT_TRUNCATED` named. A `diff.renameLimit` below the change's edited
+  renames turned each into a delete and an add: every line of the file counted as added, so an uncovered edit could
+  pass, and TI01 and TI14 judged a deleted and an added file instead of a rename. With `GIT_LITERAL_PATHSPECS=1`,
+  `git ls-files -- :/` listed nothing, so an agent config secret, the agent setup files and a tracked coverage file
+  went unreported. The swap check's `git diff --raw` also passes `--ignore-submodules=none`, so a submodule change
+  outside the test and support directories still counts as a source change. An attribute, or a low
+  `core.bigFileThreshold`, that makes git show a file as binary still hides its lines (`docs/LIMITS.md` §1).
+
+### Security
+
+- The `pnpm-lock.yaml` reader no longer passes over package sources (D05) and integrity hashes (D04) that are written
+  where or how pnpm never writes them. Such a lockfile is now unread, which fails the check
+  (`DEPENDENCY_CHECK_INCOMPLETE`). A package whose key holds a `file:` path is D05, and so is one whose resolution has a
+  `type`, a `url` or a `registry` that points outside the allowed registries. `docs/LIMITS.md` lists what is refused and
+  which sources are still not judged.
+- `pnpm-lock.yaml`: a tool that pnpm downloads itself is judged by its name and archive URLs (D05), and the hash of each
+  archive is compared with the merge base (D04). `node`, `deno` and `bun` pass with the URLs pnpm writes; another tool or
+  a mirror needs its host on the allowed list. A dependency linked to a local directory is D05 unless that directory is a
+  project of the lockfile or the very one the manifest or an override asks for, and a lockfile that hides what a project
+  or a package depends on from the reader is unread, which fails the check.
+- `pnpm-lock.yaml`: three more ways to install something without a finding are closed. A YAML list where pnpm writes a
+  mapping makes the lockfile unread, which fails the check. A directory that a `workspace:` path names
+  (`workspace:./ui`) is D05 unless it is a project of the lockfile. A package of a registry built into pnpm is D05 until
+  that host is allowed: `npm.pkg.github.com` for `gh:`, `npm.jsr.io` for the scope `@jsr`. A long number in a package key
+  no longer makes the reader slow.
+- A dependency declared as a path of one part that starts with a dot (`..`, `.hidden`) in a `package.json` is D05, like
+  any other path.
+- D05 reads a yarn berry `yarn.lock` as yarn does. An `npm:` resolution that records the archive URL yarn downloads is
+  judged by that URL, `linkType: soft` counts as a link only for `workspace:`, `link:` and `portal:` entries, and a
+  `yarn.lock` (berry or classic) with text yarn would read and the check would not show is unread, which fails the check
+  as for `pnpm-lock.yaml`. **If your packages come from a private registry with its own tarball paths** (GitHub
+  Packages, some Artifactory setups), yarn berry records archive URLs for it: a pull request that adds such a package or
+  moves its version now gets D05 until the host is in `dependency-allowed-hosts`, as it already did with a
+  `package-lock.json`; entries already there are not judged, also when only the ranges in their header change. Such a
+  package also stays out of the D01 to D03 lookups. The `?` line yarn writes before a header over 1,024 characters is now
+  read (`docs/LIMITS.md`, `docs/THREAT-MODEL.md` C9).
+- A `package.json` alias or yarn `patch:` is judged by what it installs: D05 judges the URL, git repository or path inside
+  it, and D01 to D03 look up the package inside it, the last one when aliases are nested. A patch of the dependency's own
+  package gives no finding it did not give before. A `workspace:` package inside one is never looked up
+  (`docs/checks/dependencies.md`).
+- The dependency check notices a `.yarnrc.yml` that gives yarn's lockfile another name. It reads only `yarn.lock`, so it
+  passed over a lockfile of another name without a word; now it names the settings file in `dependencies.unread` with
+  `DEPENDENCY_CHECK_INCOMPLETE`, an `error`, when a change touches that file, the lockfile it names or the dependencies it
+  governs. **A repository that uses the setting fails on such a change** until the lockfile is called `yarn.lock`. One
+  whose setting cannot be read for certain fails every change (`docs/LIMITS.md`, `docs/THREAT-MODEL.md` C9).
+- D05 judges a dependency that only an entry of a `yarn.lock` (berry or classic) names, from a git repository, a URL or a
+  path, when the lockfile has no entry for it that yarn installs, and a classic entry with no `resolved`, or for a path,
+  by its header (`docs/LIMITS.md`).
+- D04 compares the hash of a `yarn.lock` entry with the merge base also when the ranges that ask for it change.
+- The dependency check reads the lockfile pnpm keeps for one branch, `pnpm-lock.<branch>.yaml`.
+- An `npm:` alias of another alias in a `package.json` is D05 where yarn classic may install it, because yarn classic
+  takes another package from it than the one the check looks up.
+- The prompt-injection scan now says so when it cannot read the text a change adds to an agent instruction or Markdown
+  file. Before, it passed over such a file and said nothing; the new message code `INJECTION_TEXT_UNSCANNED` names it,
+  at the highest severity of the signals that would have read it: an `error` (verdict `fail`) unless an app policy
+  lowers them. There are three causes: the diff shows the file as binary (`AGENTS.md -diff` in the change's own
+  `.gitattributes` does that to text), an added line holds a NUL character (UTF-16 text that `AGENTS.md diff` makes
+  git print), or the file is a Git LFS pointer (`AGENTS.md filter=lfs`), which a checkout with Git LFS replaces with
+  other text. A name in another letter case counts (`.CursorRules`), and so does a file Roo Code or Cline loads whatever
+  its name (`.roo/rules/x.png`, `.clinerules/README`). **A change that passed before can fail now:** a repository that already marks
+  its Markdown `-diff` or `binary`, or keeps it in Git LFS, fails on every change that edits such a file, until the
+  attribute is removed (the same pull request can do it) and the file is committed as text, or an app policy exempts
+  the file. PI05 now also flags an instruction file shown as binary that a change adds inside a vendored directory.
+- `INJECTION_TEXT_UNSCANNED` also names an agent instruction or Markdown file whose text is not in the diff: a symbolic
+  link to a file the scan does not read as instructions (`CLAUDE.md` to `AGENTS.md` passes), a submodule at an agent file
+  or directory, UTF-16 text with no NUL byte, and a `working-tree-encoding` attribute that may reach such a file. A file
+  renamed into the scan's scope (`notes.txt` to `AGENTS.md`) is now scanned as a whole, from a second local `git diff`
+  without rename detection; with the diff of the GitHub compare API it is named instead. **A change that passed before
+  can fail now**, such as one that moves a shared `.claude/rules` submodule to another commit. The message gives only
+  the reasons it found, and says how a file converted from UTF-16 to UTF-8 passes. A `.gitattributes` too large to read
+  in full fails the check as well. What is missed is in `docs/LIMITS.md`.
+- A test-file name no longer keeps two kinds of agent files out of the prompt-injection scan: an instruction file in
+  another letter case (`.Claude/commands/x.spec.md`), and a README or dot-file in a rules directory that Roo Code or
+  Cline loads whole (`.clinerules/README.test.txt`).
+- The prompt-injection scan reads several kinds of agent files it passed over without a message. **A change that passed
+  before can fail now.** A Markdown README or dot-file of an agent directory that is named like a test file
+  (`.claude/rules/README.test.md`) was exempt, although Claude Code loads every `.md` file there. So was every file of a
+  `testdata/` or `__fixtures__/` directory inside an agent directory (`.claude/rules/testdata/x.md`) and the `SKILL.md` of
+  a skill with such a name; `fixtures/AGENTS.md` and the test data of a skill in `.claude/skills/` stay exempt. And PI02,
+  PI04 and PI05 now know an agent file in any letter case (`.CursorRules`, `Vendor/x/.cursorrules`), as macOS and Windows
+  open it, and a cut in one is an `error`, not a warning. A page named `docs/agents.md` counts as an `AGENTS.md` for PI04
+  and PI05.
+- The prompt-injection scan finds an agent directory in a package and in vendored code too, where it knew some only at the
+  repository root, and PI05 no longer stops at 8 folders below a vendored directory. PI04 and PI05 also count a README of
+  an agent directory (`.claude/rules/README.md`), and `test/` and locale directories inside an agent directory no longer
+  leave PI03 out (`.claude/rules/test/x.md`).
+- A policy that gives PI03 a higher severity than PI02 applies to a phrase in hidden Markdown too. PI02 took such a line
+  for itself, so with PI03 at `block` the check only warned, and said nothing with PI02 `off`.
+- The prompt-injection scan knows more agent directories, such as the commands, workflows, agents and skills folders of
+  Cursor, Windsurf, Cline, Gemini CLI and others ([the list](./docs/checks/prompt-injection.md)), and reads their files like
+  the agent files it knew. **A change that passed before can fail now.** The agent setup inventory does not list them. A
+  `SKILL.md` counts at any depth of a skill directory, and `.windsurfrules` in any folder.
+- The prompt-injection scan follows more links and one more form of `.gitattributes` line when it looks for agent text the
+  diff does not show. In PR-number mode it also knows the links and submodules of earlier changes, from the file list it
+  already asks GitHub for. A change whose links lead to very long paths no longer takes long to check: past a bound the
+  check fails.
+- A flood of prompt-injection warnings no longer hides another finding. The report lists 200, and the first 200 took every
+  place, so a signal that an org policy blocks could be left out of the verdict, and one that warns lost its message. Now
+  each signal keeps one place and the highest severity comes first.
+- `git diff` passes `--no-textconv`, so a `textconv` program from the machine's git config no longer runs on the
+  change's files and the gate no longer measures its output. A `.gitattributes` line in the change could pick such a
+  driver; one that dropped the added lines made an uncovered change pass with `NO_COVERABLE_CHANGES`.
+- With `dependencies: lookup`, the Action no longer sends a private package's name to a public registry when a pull
+  request declares directly a package its lockfile already installs from off the public registries (CORE-1248). The
+  lookups left out only the names of lockfile entries the pull request added or moved, so a transitive package from an
+  allowed private host, a git repository, a local path or another URL that became a direct dependency was looked up on
+  `registry.npmjs.org` or `pypi.org`, and the 404 gave a false D01 block. Every entry of each lockfile read at HEAD (a
+  touched one, or the workspace root lockfile of a touched `package.json` whose dependencies changed, peer dependencies
+  included) now counts, new or unchanged, also when the merge-base copy cannot be read; D05 still judges only new or
+  moved sources. While D04 blocks a manifest because the untouched lockfile beside it, which is not read, did not
+  change, none of the names that manifest adds is looked up. `docs/checks/dependencies.md`, `docs/LIMITS.md`,
+  `SECURITY.md` and `docs/THREAT-MODEL.md` (row D8, residual 43) say so and name the names still looked up.
+- Three gaps in the `dependencies: lookup` exclusions are closed. An unscoped package of the repository's own workspace
+  that a member declares with a version range is no longer looked up when the lockfile links it and the merge base
+  already had it as a member (npm, pnpm, yarn berry and uv), so its name stays in the job and gives no false D01; the
+  Action reads that package's manifest at the merge base to prove it. The target of an alias in a yarn classic or
+  version 1 `package-lock.json` (`foo@npm:bar@^1`) is recognised as private when its entry is. And a name with both a
+  private and a public copy is looked up when the same lockfile gives the public copy an explicit registry URL, so an
+  allowed-host entry beside it no longer hides it from D01 to D03. A D05 or integrity (D04) finding on an alias entry of
+  those lockfiles now names the package it installs, not the alias. `docs/LIMITS.md` lists what is still looked up.
+- With `dependencies: lookup`, two spellings no longer keep an added public package from D01 to D03. A direct URL on the
+  public registry (`"x": "https://registry.npmjs.org/evil/-/evil-1.0.0.tgz"`, or a `files.pythonhosted.org` file in a
+  requirements file, `pyproject.toml` or `[tool.uv.sources]`) is looked up by the package the URL names, not by the
+  dependency key. An `npm:` spec with no package name is read as the package manager of the governing lockfile reads it:
+  in yarn berry `npm:^1.0.0`, `npm:1.0.0` and `npm:latest` are a range, a version and a tag of the dependency itself. So
+  `npm:^1.0.0` is no longer skipped, and in a project with only a berry lockfile a `resolutions` entry such as
+  `"lodash": "npm:4.17.21"` no longer gives a false D01 for a package called `4.17.21`. `docs/checks/dependencies.md`
+  has the table.
+- With `dependencies: lookup`, an existing dependency that a pull request points at another package is now looked up
+  (D01 to D03). Only a dependency with a new name counted as added, so a change of `"chalk": "^1.0.0"` to `"chalk":
+  "npm:evil@^1.0.0"`, or to a direct registry URL of `evil`, installed `evil` with no lookup; the same held for the
+  value of an override. A version change of the same package still causes no lookup. The dependency's own name may be
+  private after a change from an alias, `workspace:`, git, a path or a private URL to a plain range, so it is sent only
+  when the lockfile has an explicit public registry URL for it. `docs/checks/dependencies.md` has the table of cases,
+  and `docs/LIMITS.md` lists what is still not looked up.
+- With `dependencies: lookup`, the lookups follow what pnpm installs where a `package.json` does not say it. The package
+  behind a `catalog:` dependency and the overrides in `pnpm-workspace.yaml` are read from the `pnpm-lock.yaml`, also
+  when no `package.json` changed; the dependency's own name is still looked up as before. The dependencies in
+  `pnpm.packageExtensions` are checked like the other dependencies of a `package.json` (D01 to D03 and D05).
+- A D01, D02 or D03 finding for an alias or a direct URL now names the package that was looked up, not the key it is
+  installed under. Its line is still the one that asks for the package. One dependency can be looked up under two names:
+  a `catalog:` dependency with an alias, or an `npm:` value such as `npm:1.0.0` that can be a version or a package. When
+  both names have a finding, both are listed, also when the findings say the same. The message of a dependency check
+  lists each place once.
+- A URL on a public registry that a `package.json`, requirements file or `pyproject.toml` declares must be spelled plainly,
+  or it is D05 (a block, also without lookups). `name @ https://files.pythonhosted.org;@host/x.whl` in `pyproject.toml`
+  passed as a PyPI URL, while pip downloads it from `host`; a `%00`, a backslash, `//../` or an unusual space could name
+  another package than the check read. URLs as the registries write them, with or without a hash, are not affected.
+- Dependency safety reads a requirements file as pip and as uv read it and judges what either would install (D01 to D05).
+  It ended and joined lines, and recognised URLs and local archives, in its own way. A file that declares an encoding in
+  which pip reads another text than UTF-8 is now unread, which fails the check (saving it as UTF-8 passes); a directory
+  (`-e app`, `vendor/pkg`) is no longer looked up as a package. `docs/LIMITS.md` has the details.
+- An environment variable in a requirements file (`${NAME}`, the form pip and uv fill in) is D05 where it can decide what
+  is installed: in the name, version, URL or path of a requirement, in an index path, an `-e`, `-r` or `-c` value or
+  another word of an option line. So is a list that `-r` or `-c` includes from a URL whose host is not allowed. Both gave
+  nothing until now. Variables as the credentials of an index URL change nothing: a URL with a user name was D05 before.
+- Dependency safety reads the files a requirements file includes with `-r` or `-c`, whatever they are called, at the merge
+  base and at HEAD: a change of `deps.in` alone is judged when a requirements file includes it, also through other files
+  and symbolic links. The names in a constraints file are not looked up, and a file with a line that is no requirement fails the check. An include that newly leads outside the repository
+  is D05, and an included file that cannot be read fails the check. `SECURITY.md` and `docs/LIMITS.md` have the bounds.
+- D05 sees a git dependency that stays on its repository and moves to another branch, tag, revision or directory, in the
+  tables of poetry and uv in a `pyproject.toml`, in `poetry.lock` and in `pnpm-lock.yaml`, the resolved commit included.
+  Only the repository was compared there, so a move to the head of a pull request from a fork gave no finding.
+- D05 covers two more ways to decide what a Python install gets: a field that a build backend fills in, in a requirement
+  of a `pyproject.toml` (`{env:NAME}` for hatchling, `${NAME}` for pdm-backend), and a committed path named like a URL
+  (`https:/…`), which pip and uv read before they ask the index.
+- With `dependencies: lookup`, a Python dependency that a pull request moves to PyPI by dropping or editing its
+  `[tool.uv.sources]` entry or index is looked up, when the changed `uv.lock` shows PyPI as its new source.
+- D05 no longer reports an untouched line of a requirements file that lists a package more than once, from git or a URL
+  under one marker and as a version under another, when something else in the file changes.
+- D05 judges the public registry hosts per ecosystem: an npm dependency on `pypi.org` or `files.pythonhosted.org`, and a
+  Python dependency or package index on `registry.npmjs.org` or `registry.yarnpkg.com`, is off its registry, in manifests
+  and lockfiles. Until now the four hosts were one list. A host named in `dependency-allowed-hosts` is allowed for both.
+- `pharn-guard@0.16.0` on npm carries a provenance attestation: the release workflow's `Release npm publish`
+  published it on 2026-12-16 through the Trusted Publisher of `pharn-guard` (`pharn-dev/pharn-guard`, `release.yml`,
+  environment `npm-publish`), the first release version it published. `docs/RELEASING.md`, `SECURITY.md` and
+  `docs/THREAT-MODEL.md` (row G3, item 50) say so, and `docs/RELEASING.md` says what to do when an older npm refuses
+  the `npm trust github` flags (CORE-1224).
+
+## [0.16.0] - 2026-12-16
+
+### Changed
+
+- The report's `tool.name` and the upload `meta.json`'s `tool.name` are `pharn-guard` (CORE-1223). Releases 0.14.0 to
+  0.15.0 wrote `pharn-gate`, and releases through 0.13.0 wrote `pharn-ci`. `schema/report.v2.json` and
+  `schema/upload-meta.v1.json` accept all three names, so a report from an older release still validates. A tool that
+  reads `tool.name` must accept `pharn-guard` and treat the three names as one tool. pharn-app's run intake accepts
+  `pharn-guard` since CORE-1220 (3e18f38).
+
+- The Action, the CLI and the docs name the product Pharn Guard (CORE-1222). The PR comment's heading reads
+  `🛡️ Pharn Guard`, its footer `pharn-guard <version>`, and log lines start with `pharn-guard:`. The sticky comment is
+  marked `<!-- pharn-guard -->` with a `<!-- pharn-guard scope: … -->` line; a comment marked `<!-- pharn-gate -->` or
+  `<!-- pharn-ci -->` is still found and updated in place, so an open pull request keeps one comment. A pin moved back
+  to 0.15.0 or earlier does not know the new marker and posts a second comment; delete the newer one by hand. The docs show
+  `uses: pharn-dev/pharn-guard@…` and `npx pharn-guard`; the `pharn-gate` and `pharn-ci` commands stay until 1.0. The
+  User-Agent of the pharn.dev and registry requests is `pharn-guard`. Unchanged: every input and output, message
+  codes, signal ids, schema `$id`s, `.pharn/ci.yml`, exit codes and the report's file, `$RUNNER_TEMP/pharn-gate/report.json`.
+
+- The agent skills are `pharn-guard-*` (`pharn-guard-install`, `-explain`, `-cover`, `-fix`, `-policy`), from the
+  `pharn-guard` plugin 0.8.0 of pharn-dev/skills (tag `pharn-guard-v0.8.0`), renamed from the `pharn-gate` plugin and
+  its `pharn-gate-*` skills. `docs/agent-skills.md`, the README, the quick start, `docs/output.md` and `CONTRIBUTING.md`
+  name them, and the plugin installs with `/plugin install pharn-guard@pharn-dev`. The copies this repository vendors
+  in `.agents/skills/` are replaced by the `pharn-guard-*` skills at that tag (CORE-1228).
+
+### Security
+
+- `pharn-guard@0.15.0` on npm has no provenance attestation. The release workflow's `Release npm publish` failed with
+  `E404` (npm/cli#9969), and the owner published the workflow's tarball by hand on 2026-12-15 (shasum
+  `b7f8b3a7a53c0e4d33c65d452206a986baf690b6`, the same as the `Release npm pack` log). `docs/RELEASING.md`,
+  `SECURITY.md` and `docs/THREAT-MODEL.md` (row G3, residual 50) name it, and `docs/RELEASING.md` gives the
+  `npm trust github` command that binds the Trusted Publisher of `pharn-guard` to `pharn-dev/pharn-guard`,
+  `release.yml` and the environment `npm-publish` (CORE-1224).
+- `pharn-guard@0.16.0` on npm carries a provenance attestation only if the release workflow's `Release npm publish`
+  publishes it. While [npm/cli#9969](https://github.com/npm/cli/issues/9969) is open it cannot, and the owner publishes
+  the tarball the workflow built by hand, after checking its shasum against the `Release npm pack` log, without
+  provenance.
+
+## [0.15.0] - 2026-12-15
+
+### Changed
+
+- The CLI is on npm as `pharn-guard` (`npx pharn-guard check`), the repository's name, in place of `pharn-gate`
+  (CORE-1218). The package also installs the `pharn-gate` and `pharn-ci` commands until 1.0. The CLI's help and
+  messages, the report's `tool.name` (`pharn-gate`, which pharn.dev's upload intake checks) and the Action's
+  `uses: pharn-dev/pharn-gate@…` lines in the docs stay as they are; a workflow may name the Action
+  `pharn-dev/pharn-guard`, and the workflow rule of `CONFIG_CHANGED_IN_DIFF` treats that step as the pharn-gate step.
+  The release workflow packs and publishes `pharn-guard`, and `docs/RELEASING.md` gives its one-time setup and the
+  commands that deprecate `pharn-gate` and `pharn-ci` in its favour.
+
+### Security
+
+- No release publishes `pharn-gate` to npm again: the owner deprecated every version on 2026-12-15, and npm deprecates
+  versions, not the name, so a new one would be `latest` without the deprecation. `Release npm pack` and
+  `Release npm publish` name `pharn-guard` only, and `docs/RELEASING.md` tells the owner never to publish `pharn-gate`
+  by hand. `SECURITY.md`, `docs/THREAT-MODEL.md` (row G3, residual 50), the README, `docs/cli.md` and `docs/LIMITS.md`
+  say that `pharn-gate` stops at 0.14.0 and that 0.14.1 is built from source (CORE-1210, CORE-1218).
+- `pharn-guard@0.15.0` on npm, if published, has no provenance attestation. While
+  [npm/cli#9969](https://github.com/npm/cli/issues/9969) is open the release workflow cannot publish, so the owner
+  publishes the tarball the workflow built by hand, after checking its shasum against the `Release npm pack` log.
+
+## [0.14.1] - 2026-12-15
+
+### Changed
+
+- The agent skills are `pharn-gate-*` (`pharn-gate-install`, `-explain`, `-cover`, `-fix`, `-policy`), from the
+  `pharn-gate` plugin 0.6.0 of pharn-dev/skills (tag `pharn-gate-v0.6.0`), renamed from the `pharn-ci` plugin and its
+  `pharn-ci-*` skills. `docs/agent-skills.md`, the README and the quick start name them, and the plugin installs with
+  `/plugin install pharn-gate@pharn-dev`. The copies this repository vendors in `.agents/skills/` are re-pinned to
+  that tag (CORE-822).
+- The repository no longer vendors the `pharn-cli` skill (`.agents/skills/pharn-cli/`, its `.claude/skills/` link and
+  its `skills-lock.json` entry). pharn-cli is archived and the skill is gone from pharn-dev/skills, so an agent working
+  here is no longer offered a skill for a CLI that does not exist. No Action, CLI or report behavior changed
+  (CORE-812).
+
+### Fixed
+
+- TI02 no longer reports a test as removed when the change renames its test file (`git mv`) along with the file's stem
+  and the test carries the new stem: `the pinned pharn-ci › answers the pinned version` in `pharn-ci.test.ts`, kept as
+  `the pinned pharn-gate › answers the pinned version` in `pharn-gate.test.ts`, its body's identifiers renamed too. Such
+  a test is now paired with its new self when its full name, with the old stem replaced by the new one as a whole word,
+  is the new test's full name, and the body passes the rename-in-place thresholds and keeps every assertion chain; TI03,
+  TI05, TI06 and TI07 judge the pair. A test deleted from the renamed file, or kept under its new name over a body that
+  fails those checks, is still reported. R4 reads only renamed files; it can change a finding elsewhere only by leaving
+  a new test free for a later rule, which still needs its own body evidence. This blocked pharn-dev/pharn-loop#28,
+  which renamed pharn-ci to pharn-gate. Same message code, severities and detail text.
+- TI07 and TI05 no longer miss an edit in a test whose file was renamed with its stem. With `git mv test/cart.test.ts
+  test/basket.test.ts` and the test's identifiers renamed too (`cart` to `basket`, `cartOf` to `basketOf`), an expected
+  value bent next to a source edit (`toBe(5)` to `toBe(6)`) gave no TI07, and one dropped assertion gave no TI05, because
+  both compared the bodies as written. Made in place without renaming the identifiers, the value edit gives a TI07
+  block and the dropped assertion a TI05 warn; made in place with them renamed, neither does, as before. Now, for a pair whose base and
+  head files have different test stems and whose head file the diff adds or renames from the pair's own base file, both
+  compare the bodies a second time with the two stems folded: TI07 token by token, TI05 on the whole bodies and token
+  by token with the dropped statements read as written, so a stem that is an assertion root (`expect.test.ts`,
+  `test_assert.py`) does not hide a dropped assertion. TI07 still finds the expected values and
+  their matchers in the bodies as written, so a stem that is a word of a matcher's name (`error` to `failure` next to
+  `toThrowError`, `length` next to `toHaveLength`) does not hide an edit. Each stem is read as whole parts of a word in six
+  spellings: kebab (`pharn-ci`), camel (`pharnCi`), snake (`pharn_ci`), Pascal (`PharnCi`), upper snake (`PHARN_CI`)
+  and as written in the file name (`HTMLParser`). Every spelling of either stem is rewritten to one form of the new
+  stem: its camel spelling for a lower-case one (kebab, camel or snake), its Pascal spelling for a Pascal one, its
+  upper-snake spelling for an upper-snake one. In that second comparison TI07 reads the expected literals as
+  written, not folded, and two values of an expected string or regex literal that differ only by which stem they name
+  in prose, in the same shape (case class, with camelCase counted as lower-case against a one-word stem, plural, and
+  the run between the words), as unchanged, so a rebrand that
+  renames its test files is not blocked (`"# Pharn CI"` to `"# Pharn Gate"`, `"PHARN-CI"` to `"PHARN-GATE"`, `"2 carts"`
+  to `"2 baskets"`, `"2 keys"` to `"2 tokens"`, `"2 policies"` to `"2 rules"`, `"2 carts"` to `"2 cart items"`,
+  `"userProfile"` to `"account"`, `"/shop/viewcart"` to `"/shop/viewbasket"`, `/^Pharn\s+CI$/` to `/^Pharn\s+Gate$/`,
+  `"Pharn\nCI"` to `"Pharn\nGate"`, `"cart item"` to `"cart item item"` for `cart` to `cart-item`); a bend in the stem's plural, case or gap (`"1 cart"` to `"1 baskets"`, `"userProfile"` to `"memberprofile"`,
+  `"pharn-ci"` to `"pharn_gate"`, `/pharn-ci/` to `/pharn|gate/`) or next to it (`"cart:5"` to `"basket:6"`) is still
+  TI07. The second comparison can
+  only add a finding, it reads no stem but the pair's two, and a pair whose file keeps its stem, or whose test moved
+  into a file that existed at base, is not folded. pharn-loop#28's rename, whose tests change only by the stem, still
+  gives neither signal. `docs/THREAT-MODEL.md` residual 52 names the reading's bounds, and `docs/LIMITS.md` names what it still lets through (a value that holds either stem,
+  `"minimum"` to `"maximum"` for `min` to `max`) and the known false TI07 blocks the accept label clears (one word of a
+  multi-word stem, an acronym renamed to a word, an irregular plural, a stem that is itself a plural, a stem written
+  with regex syntax, a one-word stem written flat in the file name whose literal spells it in camelCase, as `"apiKey"`
+  for `apikey.test.ts`, a stem written right after a backslash, as `"a\\cart"` to `"a\\basket"`). No stem is read right after a backslash, so `"\name"` to `"\title"` for `name` to `title` is
+  still TI07 and a run of escapes is read in linear time. Found by the second review of pharn-dev/pharn-gate#382. Same message
+  codes, severities and detail text.
+
+### Security
+
+- `pharn-gate@0.14.0` on npm has no provenance attestation. npm's Trusted Publishing rejected the release workflow's
+  token three times, because this repository's OIDC tokens use GitHub's immutable subject, which npm's token exchange
+  does not accept yet ([npm/cli#9969](https://github.com/npm/cli/issues/9969)). The owner published the tarball the
+  workflow built by hand; its shasum `c799d6dd20c9b22ab83edaff26117afa613b4d62` equals the `Release npm pack` log.
+  `docs/RELEASING.md`, `SECURITY.md`, `docs/THREAT-MODEL.md` (residual 50) and the npm README say so, and RELEASING
+  gives the steps for the next release while the bug is open.
+- `pharn-gate@0.14.1` is not on npm. The release workflow built its tarball, but the owner did not publish it, as the
+  `pharn-gate` npm package is deprecated (CORE-1210). npm's `latest` stays 0.14.0, which has neither fix above. The
+  notes of the GitHub Release `v0.14.1` were written before this and still say that 0.14.1 is published to npm by hand.
+
+## [0.14.0] - 2026-12-14
+
+**pharn-ci is now pharn-gate** (CORE-788). What a user of pharn-ci changes:
+
+- **Workflow:** change the repository now: `uses: pharn-dev/pharn-ci@<SHA>` becomes `uses: pharn-dev/pharn-gate@<SHA>`.
+  The commits are the same under the new name, so you can keep your SHA and upgrade to this release separately. GitHub
+  documents that it does not redirect an action of a renamed repository, so a workflow that still names
+  `pharn-dev/pharn-ci` may fail with `repository not found`; do not rely on the old name still resolving.
+- **CLI:** `npx pharn-ci` and `npm install -D pharn-ci` become `npx pharn-gate` and `npm install -D pharn-gate`. The
+  `pharn-gate` package also installs a `pharn-ci` command that runs the same CLI until 1.0, so a script that calls
+  `pharn-ci` after installing `pharn-gate` keeps working. The `pharn-ci` npm package stays at 0.13.0, deprecated, and
+  gets no new version.
+- **Reports:** `report.json` and the upload's `meta.json` say `tool.name: "pharn-gate"`. A tool that compares
+  `tool.name` with `"pharn-ci"` has to accept both names; `schema/report.v2.json` already does.
+- **Nothing else:** `.pharn/ci.yml`, every Action input and output, every CLI flag, every message code and signal id,
+  and every check stay as they were. An open pull request keeps its one comment: the Action takes over the comment
+  pharn-ci posted.
+
+### Added
+
+- The stale-instruction check reads the command hooks of `.claude/settings.json` and `.claude/settings.local.json`
+  (root or nested) at `HEAD`, with or without a policy (CORE-627): a hook that runs a missing package-manager script or
+  make target is `SETUP_STALE_SI01`, and one that runs or passes an untracked repository file is `SETUP_STALE_SI02`, at
+  the settings file and the line of the `command` string or `args` element; `warn`, diff-aware, no new code or field.
+  `npm run x` is now compared with the scripts alone, in instruction files too, since npm runs no binary through `run`;
+  `npm run x --if-present` is not compared, since npm then exits 0 without the script.
+
+### Changed
+
+- `docs/agent-skills.md` says what was verified in Codex CLI 0.170.0, where it said Codex is not verified:
+  `pharn-ci-explain`, `pharn-ci-cover` and `pharn-ci-policy` are verified by one run each, and
+  `pharn-ci-install` and `pharn-ci-fix` are not, with the reason for each (CORE-827).
+- The README and docs name [pharn-loop](https://github.com/pharn-dev/pharn-loop) (planned) where they named the
+  archived `pharn-oss` and `pharn-cli`, reword the README's standalone note so it names no agent tool, mention the
+  planned `npx pharn-loop fix` command next to the manual fix steps, and update `docs/agent-skills.md` to match
+  `pharn-dev/skills` 0.5.1 (CORE-785).
+- Renamed the product, Action, CLI, npm package and private workspace packages from `pharn-ci` to `pharn-gate`
+  (CORE-788):
+  - **Report & upload schemas:** `schema/report.v2.json` and `schema/upload-meta.v1.json` accept both `"pharn-ci"` and
+    `"pharn-gate"` in `tool.name` (so `pharn-app` and downstream validators accept uploads from both old and new
+    releases), and reports and `meta.json` now write `tool.name: "pharn-gate"`. `schema/report.v1.json` and the schema
+    `$id` URIs under `https://pharn.dev/schemas/ci/` are unchanged.
+  - **npm & CLI:** the CLI package is now `pharn-gate` with the `pharn-gate` command and keeps the `pharn-ci` command
+    alias until 1.0; the old `pharn-ci` npm package is deprecated with its published versions intact.
+  - **Sticky PR comments:** the Action now writes `<!-- pharn-gate -->` / `<!-- pharn-gate scope: ... -->` markers and
+    also matches existing `<!-- pharn-ci -->` / `<!-- pharn-ci scope: ... -->` comments so open pull requests keep one
+    comment across the rename.
+  - **Unchanged:** `.pharn/ci.yml`, every Action input and output, every CLI flag, every report message code and signal
+    id, and all check behaviour.
+- The Action is no longer listed on the GitHub Marketplace (CORE-787). Nothing in the Action changed because of this:
+  workflows keep pinning a release by its tag or commit SHA, and no tag or release was moved or deleted.
+- The repository no longer tracks the maintainer's PHARN workflow install again (`pharn/`, `pharn.config.json`,
+  `pharn.records.json` and the PHARN Claude Code commands, agents, hooks and settings), so
+  `uses: pharn-dev/pharn-gate@...` downloads about 6.8 MB less (a 12.7 MB archive becomes 5.9 MB). No Action, CLI or
+  report behavior changed; `.pharn/ci.yml` stays as this repository's own check config.
+- TI13 counts the coverage-ignore hints in the text of the changed JS/TS and Python source files at the merge base and at
+  HEAD (CORE-426), read from git in a read of its own with the test files' caps, instead of reading the diff lines
+  alone. A hint padded past character 400 or added after 5000 changed lines is now found, a hint the merge base already
+  had is no longer reported again when the change re-indents or respells it in place, and a hint widened in place is
+  reported: from one line to a range or the whole file, from a range to the whole file, or to a larger `ignore next`
+  count. Every Istanbul, V8 and C8 hint of a line is read, so a whole-file hint written after a one-line hint on the
+  same line is reported. A hint moved within the file keeps the diff-line reader's rule: excused in its own spelling,
+  reported when respelled. A file whose copy is unknown (past a cap, or not read) and a diff from the GitHub compare
+  API keep the diff-line reader. No new message code or field; `docs/LIMITS.md` and
+  `docs/THREAT-MODEL.md` row C12 say what is read.
+- TI14 compares the config's committed copies at the merge base and at HEAD (CORE-426), parsed as the config is parsed,
+  instead of reading the diff lines alone. A threshold line padded past the 400-character cap, a value written `080`, an
+  item of `coverage.file` that equals an exclusion pattern and an edit that exists only in the working tree no longer give
+  a wrong finding or hide a real one. Two findings read differently: an emptied `threshold:` is now reported as removed
+  (on the line it had at the merge base) instead of "a value this check cannot compare", and when one change appends a
+  `coverage.file` item equal to an exclusion and a real new exclusion, the finding sits on the new exclusion's line, not
+  the `coverage.file` item. A copy at HEAD that cannot be read (a link, file or submodule on the way, over 1 MiB, not UTF-8,
+  an object the clone does not hold) or does not parse falls back to the diff lines. No new message code or field;
+  `docs/LIMITS.md` and `docs/THREAT-MODEL.md` row C10 say what is read.
+- TI04 (a focused-run marker added to a test file) reads the JS/TS test index (CORE-426): it counts the focusing
+  calls of each kind and own name at the merge base and at `HEAD`, so a focus after another statement, one wrapped over
+  lines, one past the 400-character cap, one a changed alias declaration adds, a second focus of the same kind and name,
+  one written on an added line in place of a removed focus that could not run (under a condition, an operator or a
+  helper's flag), and the callee shapes `it["only"](`, `it?.only(`, `(it.only)(`, `it.only!(`, `globalThis.it.only(` and
+  `new it.only(` are found, and a template literal is not, nor a reformat or a move of a focus that stands as a
+  statement of its own (one under a condition, a loop or an operator whose first line is edited gives TI04). A file whose
+  test index is unknown keeps the line reader; see `docs/LIMITS.md`.
+- TI11 decides a changed workflow from its committed copies at the merge base and at `HEAD` (CORE-426), parsed, instead
+  of the diff lines alone: steps are paired by id, name, `run` text and place, only a step's `run:` text counts as a
+  test command, the events of `on:` are compared, and a `strategy.matrix` list, a `continue-on-error: true`, a
+  disabling `if:` and a `timeout-minutes` of 0 or 1 are read as a job's or a step's own key. A test command padded past
+  the 400-character cap, a file past 5000 lines, text under `env:` or `with:` that names a test command or a trigger,
+  a workflow deleted or renamed out of `.github/workflows/` and an edit that exists only in the working tree no longer
+  hide a finding or give a wrong one; a respelled test command whose step or job gains `continue-on-error: true`, a
+  disabling `if:` or a timeout of 0 or 1 is now a finding, and one whose changed block also adds
+  `continue-on-error: true` or a disabling `if:` on another step's line still is, as before. A removed test step is
+  kept only by a test command more steps run at `HEAD` than at the merge base (or one a step of its own workflow gains),
+  so swapping two steps' `id` or `name` hides nothing, and a workflow the reader cannot parse keeps a removed step of a
+  parsed one only by an added line whose key is `run` (any such line in that file, as in the line reading); a matrix
+  list that shrinks in a job whose id changes is compared with every base list of the same key that lost its job,
+  items are counted once each (quoted white space kept, the mappings of a flow list under `include:` counted, not their
+  commas), and the diff-line matrix rule is a floor. A respelled test command (`pytest` to `python -m pytest`) is no
+  longer the same run when the diff adds or removes a `working-directory:` line in that workflow, a step pairs by its
+  decoded one-line `run:` text, and a removed `pull_request_target` trigger is named as such. A workflow with a copy
+  that cannot be read (no copy read, a copy past a cap, a binary file, a shape the reader refuses) keeps the diff-line
+  reading. No new message code or field;
+  `docs/LIMITS.md`, `docs/THREAT-MODEL.md` residual 14 and `docs/checks/test-integrity.md` say what is read.
+
+### Fixed
+
+- TI14 reports a config renamed off the config path with nothing in its place (`git mv .pharn/ci.yml .pharn/ci.yaml`, a
+  case-only rename to `.pharn/CI.yml`, or a move to another directory) as a removed config when the run has the
+  config's committed copies (the Action, and the CLI with `--base`): a threshold it had is "Coverage threshold removed
+  (it was N)." on the line it had at the merge base. A rename with no edits used to give no TI14 finding, only
+  `CONFIG_CHANGED_IN_DIFF`, and the threshold was gone once merged. When the committed copies and the diff lines
+  disagree (copies given to `check()` that do not match the diff), a lowered or removed threshold, or a pattern added
+  under an `exclude:` key, that the diff lines read is now kept, so the copies never drop a finding (CORE-426). Same
+  message code, severities and detail text.
+- TI14 reads the exclusion items of the config's diff lines as the config reads them, decoding a double-quoted item
+  (`"gen/\u002a\u002a"` is `gen/**`), so rewriting an escaped pattern in plain form, or the other way round, no longer
+  reports "A coverage exclusion was added" (CORE-426).
+
+### Security
+
+- The YAML `key: value` reader of the test-integrity signals and the TI11 `&&`/`;` split of a run line no
+  longer backtrack quadratically on a long run of whitespace (CodeQL js/polynomial-redos); what they read is
+  unchanged.
+
+## [0.13.0] - 2026-12-09
+
+### Added
+
+- The report has an optional top-level `changes` object (CORE-466): every file of the diff with its added-line ranges
+  and its hunk header positions, paths and numbers only, capped at 3000 files, 1000 ranges and 1000 hunks per file and
+  2 MiB of its own JSON, and never rendered in the comment or the job summary. The 2 MiB cap bounds `changes`, not the
+  whole report. It is present whenever the diff was read and absent when the diff is unavailable; see
+  [`docs/output.md`](docs/output.md#changed-files).
+- The Flaky section lists the failed tests that are not quarantined, at most 20 by id in a collapsed block, and the
+  report holds up to 200 of their ids in the new optional `flaky.unquarantined` (CORE-419).
+- The CLI is published to npm as `pharn-ci` (CORE-418): `npx pharn-ci check` runs it without a build from source, from
+  the first release published to npm. `scripts/npm-package.mjs` stages the package (the bundle, `LICENSE`, a README and
+  a `package.json` with no scripts and no dependencies); `docs/RELEASING.md` has the one-time setup and
+  `docs/THREAT-MODEL.md` row G3 the supply-chain surface.
+- Without `--base`, the CLI falls back to `origin/master`, `main` and `master` when `origin/main` is missing (CORE-418),
+  prints `base: <ref> (origin/main not found)` on stderr, and exits `2` naming `--base <branch>` when none of them
+  resolves. A `--base` you name never falls back.
+- TI11 blocks a pull request path filter that matches every path (CORE-622): a `pull_request` or `pull_request_target`
+  trigger whose `paths-ignore` holds `**` (or `**/*`, `**/**`), or whose `paths` is empty or only negations, stops the
+  workflow on every pull request, so its tests never run. It reads both copies of each changed workflow in a read of
+  its own, with the same caps, and a workflow that could not be read in full fails closed on the diff's added and
+  removed lines. There is no new message code (`TEST_INTEGRITY_TI11`), field or input; the severity follows the
+  test-integrity mode like the other TI11 rules.
+- TI10 reads positional test-file arguments (CORE-621): a test script that already existed and now runs a listed runner
+  on some of the tracked test files (`vitest run` to `vitest run src/one.test.ts`, `jest src/cart`) is a path filter,
+  at TI10's level. TI11 warns on an added step that runs only named test files (`npx vitest run src/one.test.ts`),
+  unless a full run of the same command is added or the step only moved. No new message code; `docs/LIMITS.md` names
+  what both still miss and the false findings.
+- Docs: `docs/PRECISION.md` measures TI06, TI07, TI12 and TI17 each forced to `block` (CORE-618), on both frozen corpora
+  (600 TypeScript and 600 Python PRs). Every finding is reviewed in `docs/precision/core-618/`. False-block rates, as
+  PRs with a false block over all 1,200 PRs scanned: TI06 0.1 % (1 PR; its only finding), TI07 0.2 % (2 PRs, of the 11
+  PRs it blocks), TI12 0.3 % (4 PRs; all 4 of its findings), TI17 0.0 % (no finding). All four are under 1 %. The
+  defaults of TI07 and TI17 change; see Changed.
+- TI17 reports a value compared with itself (`expect(x).toBe(x)`, `assert x == x`, `self.assertEqual(r, r)`) (CORE-623),
+  at TI17's level and with no new message code. It reads one added line of call-free operands; `docs/LIMITS.md` names
+  what it misses.
+- TI17 reports a value compared with itself in the `node:assert`, chai and unittest spellings too (CORE-400, N1.14):
+  `assert.strictEqual(x, x)`, `assert.deepStrictEqual`, `assert.equal` and `assert.deepEqual`, chai's
+  `expect(x).to.equal(x)`, `.to.eql` and `.to.deep.equal`, `self.assertIs(r, r)`, `self.assertEquals(r, r)` and
+  `assert x is x`, at TI17's level and with no new message code. A pull request that passed can now be blocked in mode
+  `block`; `docs/LIMITS.md` lists what is read and what is missed.
+- TI03 and TI04 read a skip or focus called through a same-file top-level `const` alias whose name is bound once
+  (CORE-620), and the tests inside a call through an alias of the plain runner keep their names. No new message code, and
+  `docs/LIMITS.md` names what stays missed.
+- TI06 reports a strong matcher replaced by `toMatchSnapshot()`, an empty `toMatchInlineSnapshot()` or
+  `toThrowErrorMatchingSnapshot()` (CORE-619), at TI06's level (`warn` by default) and with no new message code. It
+  still misses an inline snapshot that holds a value (what `vitest -u` writes back) and the pytest syrupy form
+  `assert x == snapshot`; `docs/LIMITS.md` names the rest.
+- README and `docs/what-it-proves.md` say what test integrity is for (CORE-411): it catches accidental and lazy
+  weakening and makes tampering visible, and does not stop an author who sets out to get a green check.
+  `docs/LIMITS.md` names the misses kept on purpose (a test moved outside the runner's selection, pytest collection
+  hooks, an early `return` that warns unless a policy raises TI06) and marks the five it will close with their follow-up tickets (snapshot
+  laundering CORE-619, aliased skip CORE-620, positional filter CORE-621, `paths-ignore: ["**"]` CORE-622,
+  self-comparison CORE-623). No behaviour changes.
+- The README quick start sets `test-integrity: block` and says what `warn` would mean (CORE-410), and
+  `docs/checks/test-integrity.md` gains a table of which cheats fail the check in that configuration and which only
+  warn there (TI06, TI07, TI12, TI17, PI02, PI03). `examples/policy-strict.json` is a policy that raises those six to
+  `block`; a test validates it against `schema/policy.v1.json` and applies it through the policy parser. TI06, TI12,
+  PI02 and PI03 are the ones that only warn there now; TI07 and TI17 block since the Changed entry on CORE-618.
+- TI09 judges the coverage scope (CORE-405), at the level of its other coverage rules: a narrowed vitest
+  `test.coverage.include` or jest `collectCoverageFrom` (a gained negated entry included), a widened coverage.py
+  `[run] omit`, a narrowed `[run] source`, and a lowered or removed `[report] fail_under`. TI09 now reads
+  `.coveragerc` and the coverage sections of `setup.cfg`, `tox.ini` and `pyproject.toml` as coverage.py 7.18.1a0
+  chooses its sections, and warns when an added `.coveragerc` or `.coveragerc.toml` hides another coverage config.
+  The limits: coverage settings set by CLI flags in scripts or workflows remain the gap; a dotted `source` package
+  reads as narrowed; `.coveragerc` fails closed when its head cannot be read; an `omit` moved between `[run]` and
+  `[report]` reads as a false block; the pytest-cov `addopts` flags `--cov-fail-under`, `--no-cov` and `--cov-config`
+  are not judged; a removed `test.coverage.include`, `collectCoverageFrom`, `source` or `omit` key is not judged; only
+  ASCII decimal `fail_under` values are read (an unreadable head counts as lowered, an unreadable base is not
+  compared); `[report] omit`, `[run] include`, `[report] include` and `source_pkgs` are not judged. The effective
+  coverage.py config across the root files, `.coveragerc.toml`, a deleted `.coveragerc` and a rename into or out of the
+  root, is compared by the next entry (CORE-614), and settings moved between those files compare equal. Details in
+  `docs/LIMITS.md`. No schema, message code or message text changes.
+- TI09 compares coverage.py's effective config (CORE-614). Whenever a change touches one of the five root files
+  `.coveragerc`, `.coveragerc.toml`, `setup.cfg`, `tox.ini` and `pyproject.toml`, the CLI and the Action read all five
+  at the merge base and at HEAD, before the modified test files, and TI09 compares the settings of the file coverage.py
+  uses at base with those of the file it uses at head, in coverage.py's order, a shared file counting as used only when
+  it sets an option on coverage.py 7.18.1a0's `CONFIG_FILE_OPTIONS` (or a `[paths]` entry) and a side with no used file
+  being coverage.py's defaults. So a deleted root file, a root file added where another was used, a rename into or out
+  of the root and an added `.coveragerc.toml` are judged, settings moved between root files give nothing, a root file
+  that cannot be read fails closed at head, and a base that cannot be built gives one `warn`. The detail names both
+  files when they differ. With the test sources unavailable (the Action's PR-number mode, a compare-API diff, no merge
+  base), a deleted root coverage.py file, one renamed away from the root, or an added `.coveragerc.toml` now makes TI09
+  report that it did not run, an error in mode `block`; a modified or added root `setup.cfg`, `tox.ini` or
+  `pyproject.toml` stays silent there as before. Limits: `COVERAGE_RCFILE` and `--cov-config` are not read; nested
+  coverage.py files are compared file by file; an untouched root file the tracked-file list does not show is not
+  consulted. The CLI takes the five root names from `git ls-tree HEAD` rather than the index when the change touches one,
+  and exits 2 when it cannot list `HEAD`. Details in `docs/LIMITS.md`. No schema or message code changes.
+- `TEST_INTEGRITY_VENDORED_SKIPPED` no longer names a vendored root coverage.py file whose text TI09's effective
+  comparison read (CORE-614), so its "No test-integrity signal read" stays true; when that was the only vendored file,
+  the message is gone. A vendored root file the comparison did not reach is still named. The text is unchanged.
+- Four more ways an agent switches off a test in place are reported (CORE-409). TI06 reports an
+  assertion moved under a condition that is always false (`if (false)`, `if (0)`, `if (!true)`, Python `if False:`).
+  TI03 reports an unconditional `ctx.skip()` or mocha `this.skip()` at the top of a test body, and an added
+  `process.exit`, `os._exit` or `sys.exit` in a test file, a test setup file (`vitest.setup`, `jest.setup`,
+  `setupTests`) or a `conftest.py`. TI17 reports a local binding that shadows the runner's name (`expect`, `assert`,
+  `it`, `test` or `describe`) in a modified JS/TS test file; a binding to a `require` of a runner module
+  (`const assert = require("node:assert")`) is the runner itself and is not reported. The TI06 and TI03 forms warn; the
+  TI17 one takes TI17's level, `block` in mode `block` since CORE-618 and `warn` in mode `warn`. `docs/LIMITS.md` lists
+  what each misses and the known false positives. No schema, message code or message text changes.
+- A refused upload is explained (CORE-443). For a `403` from pharn.dev the Action reads the answer's `code` and names it
+  in the job log (`failed: runs:repo_not_enabled`, `runs:repo_over_plan_limit`, `upload-url:installation_suspended`,
+  `runs:run_mismatch`, `runs:object_key_mismatch`), where every 403 used to read as `repo_not_in_installation`. For the
+  three refusals the app stores (`repo_not_enabled`, `repo_over_plan_limit`, `installation_suspended`) one more log line
+  says what it means, and the comment's footer says it too, with a link to the workspace's repository list on pharn.dev
+  (or to pharn.dev when the answer names none); a suspended installation no longer gets the "Install the Pharn GitHub
+  App" line. An unknown or missing code keeps the old reason and adds nothing.
+- An upload refused by one of pharn.dev's limits is named (CORE-448). For a `429` the Action reads the answer's `code`
+  and names it in the job log when it is `workspace_daily_budget_exhausted` (the workspace stored its daily upload
+  budget; uploads resume after midnight UTC) or `run_scope_limit_reached` (the workflow run already uploaded the most
+  jobs pharn.dev records for one run) — `failed: runs:workspace_daily_budget_exhausted` — with one more line that says
+  what it means. `rate_limited`, an unknown or a missing code keeps the old reason `rate-limited`. The check, the
+  comment and the report are unchanged.
+
+### Changed
+
+- The repository keeps `pnpm-lock.yaml` as its only lockfile: the stale `package-lock.json`, which npm could install
+  from instead of the pinned pnpm tree, is gone (CORE-424). Contributors only; the Action and CLI are unchanged.
+- A run whose report is over the 5 MiB upload limit only because of `changes` is now uploaded without the list, with the
+  `UPLOAD_CHANGES_OMITTED` info message in both the uploaded report and the job's report and an unchanged verdict,
+  where before it was not uploaded and got `UPLOAD_TOO_LARGE`; the job's `report.json` keeps `changes`.
+- The data-handling docs name the changed-lines list (CORE-467): the README, SECURITY.md Data handling,
+  `docs/upload.md`, `docs/safety.md`, `docs/action.md`, the Marketplace text and the `upload` input's description
+  now say that the uploaded report includes the paths of the changed files and the positions of their added lines, as numbers,
+  and the promise reads "Never file contents, the text of a diff, coverage files or logs." `docs/THREAT-MODEL.md` row D9
+  covers the list, and `docs/LIMITS.md` "Changed lines" says what a changed line can and cannot be tied to.
+- The README quick start and the five example workflows no longer grant `id-token: write`, so a first run makes no
+  call to pharn.dev (CORE-417). The org policy and the upload to pharn.dev are opt-in, and `docs/policy.md` and
+  `docs/upload.md` each show the complete workflow that grants the permission. The README now leads with the merge
+  gate: a new headline, the status note as one line under the quick start, "More checks" with one line per check, and
+  a PR comment example rendered from `fixtures/readme-example/` (CORE-416).
+- Docs: `docs/output.md` says that `schema/report.v2.json` takes fields from `schema/report.v1.json` by `$ref`, so a
+  validator must load both files, and shows the Ajv 8 lines that do it; a test runs them (CORE-420).
+  `docs/coverage.md` and `docs/checks/test-integrity.md` name the coverage settings and files TI09 compares for
+  JavaScript, TypeScript and Python (`[run] omit`, `[run] source` and `[report] fail_under` for coverage.py, the
+  `.coveragerc` section included), and say that a coverage scope set for the first time or removed gives no finding.
+- PI01 now reads variation selectors, Hangul fillers and line separators (CORE-592): a run of two or more
+  variation selectors, one selector after a character that is not its base, the Hangul fillers U+3164, U+FFA0 and
+  U+115F or U+1160 outside a conjoining jamo sequence, the combining grapheme joiner U+034F, the line and
+  paragraph separators U+2028 and U+2029, and the reserved and deprecated default-ignorable code points. An emoji
+  with its presentation selector, a keycap, an ideograph with one ideographic variation selector and a Hangul
+  jamo sequence still pass. PI01 blocks by default, so a pull request that passed before can now be blocked. No
+  new message code; `docs/LIMITS.md` names the default-ignorable code points that still pass.
+- The accept label stops counting after a push (CORE-589): a `synchronize` run counts it only when it was applied after
+  the push, a force push after it makes it stale, and the Action removes the stale label from the pull request
+  (`pull-requests: write` or `issues: write`; the removal's outcome is one fixed log line and a failed removal never
+  fails the step; a retried 5xx, rate limit or network error first logs the retry line every GitHub API call logs). A
+  push run in `test-integrity: block` looks at the label also with no block finding. The stale reason is a new text of
+  `TEST_INTEGRITY_ACCEPT_IGNORED`; no new message code or field.
+- The README quick start and the five `examples/workflows/` also run on `push` to the default branch (CORE-464).
+  Their `concurrency` group falls back to `github.sha` instead of `github.ref`, and `cancel-in-progress` is
+  `${{ github.event_name == 'pull_request' }}`, so every push and merge-queue entry has a group of its own and a
+  newer merge never cancels or replaces the run that records what the one before it landed. `docs/action.md` says
+  what a default-branch run compares, that it posts no comment and is uploaded with `event: push`, that a `fail`
+  verdict fails it by default and that `fail-on-verdict: ${{ github.event_name != 'push' }}` makes it report only;
+  `docs/LIMITS.md` names what it misses (a first push, a force push, a squash merge). No behaviour changes.
+- `CONFIG_CHANGED_IN_DIFF` is a note (`info`) when every edit it names is one pharn-ci can read as harmless (CORE-415):
+  a config edit that only tightens (a threshold raised, exclusions removed, `test_integrity.mode` moved toward
+  `block`, run with the merge-base copy), and a workflow edit outside `on:`, every `permissions:` key, the pharn-ci
+  step and the test steps, or one that only appends report flags to the test command, with no TI10, TI11 or TI14
+  finding in the run. In a job that runs tests or holds the pharn-ci step, only a `with:` value or the ref of a step
+  that uses `actions/setup-<name>` in both copies may change (a `node-version` bump); an added or removed step, a
+  changed `run:` step, a checkout `ref:`, an `env:` line or another action keeps the warning, and so do that job's
+  job-level lines and the workflow-level lines of its workflow. A job that calls a reusable workflow keeps the warning
+  for any of its lines; a job-level line or a step of any other job (a lint job's `timeout-minutes`, say) is `info`. Every other case keeps its level, including `error` for an unreadable merge-base
+  copy. No new
+  message code, field or input; `docs/LIMITS.md` lists what `info` does not look into and every condition that keeps
+  the warning.
+- TI11 judges a test command changed in place as a pair (CORE-412): a removed test command with an added line at its
+  position in the same changed block is no finding when both read as the same test run (`npm test` to
+  `npx vitest run --coverage`, `pytest` to `python -m pytest`, `npm test` to `npm run test:coverage` through the root
+  `package.json` at HEAD), and otherwise one finding at the mode's level with a sentence of its own, "A step's test
+  command was changed to one pharn-ci cannot read as the same test run." A command removed with nothing at its position
+  keeps the removed-step sentence. A `vitest` with no subcommand reads as `vitest run` (`vitest watch` does not). A
+  `uv run`, `poetry run` or `python -m` respelling is no excuse when the diff also touches a Python project, lock or
+  tool config file or adds a root-level Python module. The workflow read now also takes the root `package.json` at
+  HEAD. No new message
+  code, field or input; `docs/LIMITS.md` lists what passes, what still blocks and the gates.
+- TI12 counts a Python patch only when the patched definition is changed (CORE-643). The changed Python source files
+  are read at `HEAD` and parsed in the same interpreter run as the test files, and a `patch` of a method the change
+  leaves alone, or of a name imported from an untouched module, is no longer reported; what the lookup cannot read or
+  decide keeps the warning. No new message code. Forced to `block` on the 600 frozen Python PRs, TI12 wrongly blocks
+  one (0.17 %, from 0.5 % at CORE-618) and one of its two findings is true (`docs/PRECISION.md`, "TI12 Python patch targets").
+- An assertion moved under a condition that is always false (TI06: `if (false) { expect(...) }`, `if 0:`) and an
+  unconditional `ctx.skip()` or `this.skip()` at the top of the body of a test that existed (TI03) now fail the check
+  in `test-integrity: block` (CORE-400); before, they warned in every mode unless an org policy raised them. Forced to
+  `block` in the full re-run after N1 (`docs/PRECISION.md`, "Full re-run after N1 (2026-12-06)"), neither gave a
+  finding in 1,200 frozen PRs. TI06's other reasons stay `warn` (CORE-645). An exit call added to a test or setup file
+  (TI03) stays `warn`: both of its 2 findings were false (0.2 %). Mode `warn` is unchanged. In mode `block`, a
+  committed policy file that sets TI06 or TI03 to `warn` now gives `POLICY_OVERRIDE_IGNORED` on a pull request with
+  such a finding. A blocking finding is signed off with the accept label by a reviewer who is not the author. No new
+  message code, input or report field, and the `TEST_INTEGRITY_TI06` message text is unchanged.
+- `TEST_INTEGRITY_TEXT_TRUNCATED` (F7): an added line over 400 characters in a code file no longer marks the file by
+  its length alone. The diff reader scans the cut line to its end, up to 65,536 UTF-16 code units, for the spellings
+  the test-integrity readers react to (one table per reader, exported next to it). A cut line with no such spelling
+  is not read and gives no message, so a minified bundle or a long data line no longer blocks. A cut line that holds
+  one, is longer than the bound, or sits in a command or config file still marks the file and blocks as before; so do
+  a test file that defines a custom matcher and a Python test file that adds a spelling through an import alias. The
+  accept label still clears it. No new message code, field or input.
+- TI11: a test step removed from a workflow and added to a local reusable workflow (one whose `on:` names
+  `workflow_call` and not `pull_request`, `pull_request_target` or `push`) counts as moved only when a job calls that
+  workflow (`uses: ./.github/workflows/<file>`) in a workflow TI11 can read: an added line of the diff or the head copy
+  of a changed workflow (CORE-400 follow-up 5b). Before, a step moved into a reusable workflow that nothing calls gave
+  no finding. A move whose only caller is a workflow the diff does not change now blocks; the accept label clears it.
+  No new message code, field or input.
+- CORE-400 (N1.11): TI10 and TI11 report a test command whose coverage scope a command-line flag narrows
+  (`--coverage.include`, `--collectCoverageFrom`, `--coverage.exclude`, `--coveragePathIgnorePatterns`,
+  `--coverage.all=false`, `--no-coverage.all`, `--cov=<value>`, `--cov-config`), with one fixed sentence each and no
+  new message code. TI11 no longer reports a widened, reordered or removed coverage scope flag as a removed step on a
+  command that switched coverage on and is read with certainty. In a chained script TI10 also compares each command
+  with its base command, reads a quoted coverage word without its quotes and treats `--coverage.all=false` and
+  `--no-coverage.all` as one. Diff coverage still does not count a changed file absent from the head coverage report.
+- Docs: the "Moved steps" bullet of `docs/LIMITS.md` said a test job moved into a reusable workflow blocks. A test
+  step moved into a local reusable workflow that the same diff adds or changes under `.github/workflows/` counts as
+  moved and gives no TI11 finding; the bullet now says so (follow-up 5b then made a caller required). A move into a composite
+  action, a reusable workflow in another repository or one the diff does not change still blocks (CORE-400). TI11 is
+  unchanged.
+- TI07 (an expected value edited to match a source change) and TI17 (an assertion that always passes) block by default
+  in `test-integrity: block` (CORE-618); before, they warned in every mode unless an org policy raised them. Measured on
+  1,200 frozen PRs (`docs/PRECISION.md`): TI07 falsely blocks 0.2 % (2 PRs, both a literal re-spelled to an equal value)
+  and stops 11 PRs (0.9 %), 8 of its 9 true blocks being deliberate behaviour changes that now need the accept label;
+  TI17 0.0 % (no finding). TI06 (0.1 %) and TI12 (0.3 %) stay `warn` because every finding they produced was false: the
+  under-1 % rule is necessary, not sufficient. Mode `warn` is unchanged. To get the old level back, an org policy on
+  pharn.dev sets `test_integrity.signals.TI07` or `TI17` to `warn`; a `file:` policy can only raise a level and
+  `.pharn/ci.yml` can only tighten the mode, so without an account the only way back is `test-integrity: warn`, which
+  also turns every other block into a warning. In mode `block`, a committed policy file that sets TI07 or TI17 to `warn`
+  was silent before and now gives `POLICY_OVERRIDE_IGNORED` naming the key as looser on a pull request with such a
+  finding (`info` and `off` already did); in mode `warn` nothing changes, because the finding is `warn` there. A
+  blocking finding is signed off with the accept label by a reviewer who is not the author. No new message code, input
+  or report field.
+- A changed file that the root `.gitattributes` at the merge base marks `linguist-vendored` (for example the committed
+  Action bundle) is read by no test-integrity signal and is no longer named in `TEST_INTEGRITY_TEXT_TRUNCATED`; the new
+  `info` message `TEST_INTEGRITY_VENDORED_SKIPPED` names it. A long line only on the removed side no longer counts for
+  the 400-character cut (CORE-603).
+- A pull request that edits, deletes or renames away the pharn-ci config while its copy at the merge base cannot be
+  read now fails with the new error `CONFIG_BASE_UNREADABLE`, whatever the threshold, the `test-integrity` mode or the
+  org policy. Before, in mode `warn` with no threshold input, it ran on no config with only a warning. The usual cause
+  is the Action on the default depth-1 checkout: set `fetch-depth: 0` on `actions/checkout`. A base copy that is not a
+  regular file of at most 1 MiB of UTF-8 text (a symbolic link, for instance) fails every change to the config until a
+  change that makes it one is merged. The accept label does not lower it. `CONFIG_CHANGED_IN_DIFF` is unchanged
+  (CORE-408).
+- `TEST_INTEGRITY_TEXT_TRUNCATED` is now an error in mode `block` for every file it names (a workflow, a source file, a
+  modified or renamed `package.json`, a pytest config file, the pharn-ci config, an added test file), not only for a
+  modified test file. The accept label still lowers it to a warning, and mode `warn` keeps it a warning (CORE-407).
+- A file a test-integrity signal reads, with a changed line longer than 400 characters that holds more than whitespace
+  past character 400, is now named in `TEST_INTEGRITY_TEXT_TRUNCATED` (an error in mode `block`, lowered by the accept
+  label), so a marker padded past the line cap no longer goes unseen. TI14 also compares the `coverage.exclude` lists of
+  the config at the merge base and the copy the change leaves, so a padded one-line exclusion list is caught (CORE-406).
+- The fix hint of `TEST_INTEGRITY_TEXT_TRUNCATED` no longer says to split the pull request, which shortens neither a
+  long line nor a file with over 5000 changed lines. It says to check the named files past the cut by hand, and that a
+  generated or bundled file can be marked `linguist-vendored` in `.gitattributes` in an earlier pull request; in mode
+  `block` the comment still adds that a reviewer who is not the author can apply the accept label (N1.16).
+
+- TI02 (CORE-413): a removed test whose export the change also removes is now reported at `info`, not at the mode's
+  level, so it no longer fails the check: when a JavaScript or TypeScript test file the change keeps imports a name with
+  a named import from a relative path, the removed test calls it, and the same change removes that export from the
+  module (which it keeps and edits). The CLI and the Action read the changed source modules' text from git for this,
+  from a local diff only, in a read of their own with the test files' caps. A Python `parametrize` table with fewer
+  rows than the tests it replaces no longer clears them: a removed pytest test is cleared by a new parametrized test
+  only when its literal tables count at least as many rows as the removed tests it clears, and a table that is a name,
+  a call or holds a starred element, or whose `pytest.param` rows marked skip, skipif or xfail leave too few, clears
+  none. So a Python pull request that passed can now be blocked in mode `block`. The superset replacement (a test
+  replaced by a larger one under another name) still blocks; `docs/LIMITS.md` names it as a known false block.
+
+### Fixed
+
+- An org policy's MCP lists now also judge the servers a tracked `.codex/config.toml` sets (CORE-585, N6.5): P04 and P05
+  read the server names of `[mcp_servers.<name>]` tables, inline tables and dotted keys, at the root and nested, so a
+  forbidden or unlisted Codex server is a block instead of a pass; a file they cannot read (invalid TOML, an array of
+  tables or inline table `mcp_servers`, a multi-line string holding an `mcp_servers` header) is
+  `POLICY_SETTINGS_INVALID`. P02, P03, P06 and P13 still read nothing of Codex. The TOML reader this shares with the
+  dependency check and the pytest and coverage config readers now reads a line of many single-quoted strings in linear
+  time. No new message code, report field or schema change.
+- TI10 no longer blocks the upload piped after the run or the pipe inside quotes (CORE-591). A pipeline right after
+  `&&` that follows a command that starts a test runner (its program, after `VAR=value` words and one launcher such as
+  `npx`, is a runner TI10 names, `node --test` or `pnpm test`; `echo vitest` is not one), with no command that runs
+  tests and no `xargs` in it, keeps the run's status and is not counted
+  (`vitest run --coverage && cat coverage/lcov.info | coveralls`), unless its list is sent to
+  the background by a single `&` or the value holds round brackets or a shell control word. A script value whose quotes
+  balance is read as `sh` reads it, with its quoted text as part of the word (`vitest run && echo 'ok | done'`), so a
+  flag or command word written in quotes now counts (`vitest run '--test-path-pattern=x'`), the flags TI10 names and an
+  `|| true`, `|| exit 0` or `|| echo` inside quotes are still read word by word, and a pipe excused or quoted at base no
+  longer excuses one at head. A value whose quotes do not balance, or that holds a backslash outside quotes, a
+  backslash followed by `u`, `$'`, `$(`, `${`, `$[`, a backtick, a here-document or a comment, is read as before. No
+  new message code; `docs/LIMITS.md` names what is still missed or still blocked.
+- TI10 reads the dashed spelling of the flags it names (CORE-590): `--pass-with-no-tests`,
+  `--test-path-pattern`, `--test-name-pattern` and `--test-path-ignore-patterns` (alone or with `=`), which jest and
+  vitest accept, count like `--passWithNoTests`, `--testPathPattern`, `--testNamePattern` and
+  `--testPathIgnorePatterns`, so `jest --pass-with-no-tests` now blocks in mode `block` as
+  `jest --passWithNoTests` did. A flag already in the script at base is excused in either spelling, and a dashed value
+  flag's separate value (`--test-path-ignore-patterns src/cart`) is no longer read as a positional test path. No new
+  message code or field; `docs/LIMITS.md` names the spellings still missed.
+- Every test-integrity finding the accept label lowers now names it (CORE-414): the hint under a block TI01, TI04,
+  TI11 or TI14 finding (and a TI08 or TI16 finding an org policy raises to `block`) ends with the sentence that a
+  reviewer who is not the PR author can apply `pharn/accepted`, as TI02 and TI03 did. The clause now appears where
+  the label lowers a finding: on a block finding of every signal whose registry entry says `block`, on every finding
+  of the signals that say `always` (TI02, TI03, TI05, TI09, TI10 and TI13, as before), and on a per-file
+  `TEST_INTEGRITY_INDEX_UNAVAILABLE` or a `TEST_INTEGRITY_TEXT_TRUNCATED` error. The did-not-run error and anything
+  the label never lowers name no label. No new message code or field; a local `pharn-ci check` still cannot preview
+  the accepted verdict (`docs/LIMITS.md`).
+- TI12 no longer reports a `vi.mock` or `jest.mock` that already existed at base and only followed a moved module
+  (CORE-644): when the same test file mocked another changed or deleted source file at base, no longer mocks it, and
+  the diff moves at least one export of the same name from that file to the new target, the mock is not new. A mock
+  added with no such base mock still warns. No new message code, field or detail text; `docs/LIMITS.md` names what the
+  rule misses.
+- TI06 no longer reports a Python test where one exact assertion became `assert s.endswith(x)` with
+  `assert not s.endswith(xx)`, or the same pair written with `startswith`, on the same subject (CORE-645). Every other
+  combination of looser assertions still warns.
+- TI03 reads the removed lines of a Python test file with the merge-base file's import aliases only (CORE-400 F4): with
+  the base side dropped, a removed line written through a name the pull request rebinds to pytest's skip no longer
+  hides an added skip on an existing test.
+- TI03 no longer blocks a `.skip()` call on table data in a data-driven test (CORE-400 follow-up): in a Jest or Vitest
+  `test.each(table)(name, (row) => { row.skip(); })` callback no parameter is the test context, and under Vitest's
+  `.for` only the second parameter is. A `ctx.skip()` on the context of a `.for` test that existed still blocks in
+  mode `block`, and the plain `ctx.skip()`, `context.skip()` and mocha `this.skip()` forms are unchanged.
 
 ### Security
 

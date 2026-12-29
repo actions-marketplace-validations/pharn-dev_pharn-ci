@@ -3,7 +3,7 @@ import type { CheckInput } from "../src/check.js";
 import { dependencyCase, run } from "./dependencies-helpers.js";
 
 // d05-private-registry-allowlist, AC-2: with no allowed-hosts setting, a lockfile entry resolved from a private
-// registry host is reported exactly as pharn-ci 0.9.1 reports it. The change is the fixtures/dependencies/d05-lockfile
+// registry host is reported exactly as Pharn Guard 0.9.1 reports it. The change is the fixtures/dependencies/d05-lockfile
 // case with its head package-lock.json rewritten in memory (left-pad from https://npm.corp.example/..., the git entry
 // removed). The pinned signal and message are the 0.9.1 output for that change; the same change with the host allowed
 // shows that the missing setting is what keeps the finding.
@@ -44,7 +44,7 @@ describe("no allowed-hosts setting", () => {
     // CORE-140 changed the D05 fix hint on purpose (one advice text per code: it now names dependency-allowed-hosts, as
     // the comment's hint did); the finding, its severity and the message are 0.9.1's.
     const hint =
-      "Depend on a published registry version, or name the host of a registry your team runs in the dependency-allowed-hosts input; otherwise remove the dependency.";
+      "Depend on a published registry version, name the host of a registry your team runs in dependency-allowed-hosts, or remove it. To keep a git source, a maintainer reviews it and merges over the check.";
     expect(report.dependencies?.signals).toEqual([
       {
         id: "D05",

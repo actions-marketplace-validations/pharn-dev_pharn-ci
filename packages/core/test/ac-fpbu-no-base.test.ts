@@ -23,7 +23,6 @@ const TEXT: InputErrorText = {
 };
 const POLICY: ResolvedPolicy = {
   source: "file",
-  version: null,
   path: "policy/org.json",
   document: {
     version: 1,
@@ -43,14 +42,14 @@ type Uniting = (
 
 describe("a file: policy with no readable merge-base copy is applied as today", { timeout: 60_000 }, () => {
   it("AC-11: with the base absent, unreadable or not given, the application and the report equal the run without a base", async () => {
-    const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+    const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
     const applyPolicy: Uniting = core.applyPolicy;
     const raw: RawInputs = { coverageFile: "coverage/lcov.info", testIntegrity: "block", threshold: "20" };
     const resolved = core.resolveInputs({}, raw, TEXT);
     expect(resolved.ok).toBe(true);
     // Narrows the type only: the expect above has already failed the test when resolveInputs did not succeed.
     if (!resolved.ok) throw new Error("resolveInputs failed");
-    const layers: PolicyLayers = { config: {}, raw, resolved: resolved.inputs };
+    const layers: PolicyLayers = { resolved: resolved.inputs };
 
     const runCheck = (
       application: PolicyApplication,

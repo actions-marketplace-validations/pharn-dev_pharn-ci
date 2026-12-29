@@ -24,8 +24,6 @@ const TI10 = `${FIXTURES}test-integrity/TI10`;
 
 /** Cases that pin a documented limit of docs/LIMITS.md (What TI10 misses), so a later change to either is deliberate. */
 const DOCUMENTED_LIMITS: ReadonlySet<string> = new Set([
-  // "A coverage upload after `runner &&`": a pipe anywhere counts, so this honest script blocks when the pipe is added.
-  "block-pipe-after-and-upload",
   // "A coverage wrapper's own `--exclude`": a flag the wrapper reads still counts, so this honest script blocks.
   "block-coverage-wrapper-exclude",
 ]);
@@ -165,11 +163,13 @@ describe("TI10 case fixtures: every case directory through check() in mode block
     expect(signals[0]?.line, "the added line of the diff").toBe(addedTestLine(diff));
   });
 
-  it("block-newline-true: an escaped line feed is read on the scripts object, and missed on the diff-line fallback", () => {
+  // CORE-1291, fifth review of #447: the fallback now decodes JSON escapes as the scripts object does, so the escaped
+  // line feed this case pins is read on both; it pinned the fallback's miss while that was a documented limit.
+  it("block-newline-true: an escaped line feed is read on the scripts object and on the diff-line fallback", () => {
     const name = "block-newline-true";
     const onObject = run(name, sourcesOf(name));
     expect(onObject.length, "read from the scripts objects").toBeGreaterThan(0);
-    expect(run(name, undefined), "the fallback does not decode the escape").toEqual([]);
+    expect(run(name, undefined).length, "the fallback decodes the escape").toBeGreaterThan(0);
   });
 });
 

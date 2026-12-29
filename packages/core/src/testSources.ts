@@ -1,15 +1,11 @@
 import type { DiffFile } from "./diff/unified.js";
+import { rootCoverageFilesBySide } from "./testConfig/rootCoverage.js";
 import { isSnapFile, isTestFile } from "./testFiles.js";
 import { byCodeUnit } from "./text.js";
 
 /** Why a selected test or test-config file has no text in the sources. */
 export type TestSourceDropReason =
-  | "too-large"
-  | "over-file-cap"
-  | "over-total-cap"
-  | "binary"
-  | "missing"
-  | "unsafe-path";
+  "too-large" | "over-file-cap" | "over-total-cap" | "binary" | "missing" | "unsafe-path";
 
 /** The drop reasons, in the order the read plan tries them. */
 export const TEST_SOURCE_DROP_REASONS: readonly TestSourceDropReason[] = [
@@ -25,12 +21,18 @@ export const TEST_SOURCE_DROP_REASONS: readonly TestSourceDropReason[] = [
 export interface TestSourceFile {
   path: string;
   text: string;
+  /** Set only for a file the dependency check reads at HEAD that is a symbolic link: the text is then its target. */
+  link?: true;
 }
 
 /** A selected file whose text was not kept, and why. */
 export interface TestSourceDrop {
   path: string;
   reason: TestSourceDropReason;
+  /** Set only for a path the dependency check reads at HEAD that is a submodule, which has no text there. */
+  submodule?: true;
+  /** Set only for a path the dependency check reads at HEAD that is a symbolic link. */
+  link?: true;
 }
 
 /** One side (base or head) of the test sources: why it could not be read, or the files kept and the files dropped. */
@@ -77,6 +79,51 @@ export const DEPENDENCY_SOURCE_LIMITS: TestSourceReadLimits = {
   totalBytes: 33_554_432,
 };
 
+/**
+ * The caps of the files the dependency check reads beside the touched ones, whatever the change touches (`.yarnrc.yml`
+ * files, and the package.json beside a yarn.lock): small files, apart so that they take no room from the touched ones. A
+ * `.yarnrc.yml` past one is named in `dependencies.unread`, an error.
+ */
+export const DEPENDENCY_BESIDE_LIMITS: TestSourceReadLimits = {
+  files: 1000,
+  fileBytes: 1_048_576,
+  totalBytes: 8_388_608,
+};
+
+/**
+ * The caps of the files the dependency check reads for what requirements files include: the untouched requirements files at
+ * HEAD, read to see what they include, and the included files. They are small, and a repository of samples has a few
+ * thousand.
+ */
+export const REQUIREMENT_FILE_LIMITS: TestSourceReadLimits = {
+  files: 10_000,
+  fileBytes: 33_554_432,
+  totalBytes: 33_554_432,
+};
+
+/**
+ * The caps of the targets of earlier symbolic links, read when a change adds or edits one: a target longer than Linux
+ * follows is not read, and one that is not read leaves only the link's mode known.
+ */
+export const LINK_TARGET_LIMITS: TestSourceReadLimits = {
+  files: 10_000,
+  fileBytes: 4096,
+  totalBytes: 8_388_608,
+};
+
+/** How many includes deep the files requirements files include are read; one below that is named unread. */
+export const MAX_INCLUDE_DEPTH = 10;
+
+/**
+ * The caps of the workspace package manifests the dependency lookups ask for (`siblingManifests`): a package.json or
+ * pyproject.toml is small, and one that is not read only means its package is looked up.
+ */
+export const SIBLING_MANIFEST_LIMITS: TestSourceReadLimits = {
+  files: 100,
+  fileBytes: 1_048_576,
+  totalBytes: 8_388_608,
+};
+
 const TEST_CONFIG_PREFIXES: readonly string[] = [
   "vitest.config.",
   "vite.config.",
@@ -91,14 +138,15 @@ const TEST_CONFIG_NAMES: ReadonlySet<string> = new Set([
   "tox.ini",
   "conftest.py",
   "package.json",
+  ".coveragerc",
 ]);
 
 /**
  * Whether a path is a test-config file, by basename at any depth, case-sensitive: a basename that starts with
  * `vitest.config.`, `vite.config.`, `vitest.workspace.`, `jest.config.` or `playwright.config.` and has at least one
  * more character,
- * or starts with `.mocharc`, or is exactly `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py` or
- * `package.json`. By name only: it reads no file.
+ * or starts with `.mocharc`, or is exactly `pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`,
+ * `package.json` or `.coveragerc`. By name only: it reads no file.
  */
 export function isTestConfigFile(path: string): boolean {
   const basename = path.slice(path.lastIndexOf("/") + 1);
@@ -113,11 +161,19 @@ const isTestSource = (path: string) => !isSnapFile(path) && (isTestFile(path) ||
  * The paths whose text is read on each side. The base side gets the old path of a modified, deleted or renamed entry,
  * the head side the path of an added, modified or renamed entry, each only when that path itself is a test file or a
  * test-config file, and never a snapshot (`.snap`) file: no signal reads one. Each side is de-duplicated and sorted in
- * code-unit order, so the entry order never matters.
+ * code-unit order, so the entry order never matters. With `repoFiles` given and the diff touching a root coverage.py file
+ * (`rootCoverageFilesBySide`), the root coverage.py files of each side join the selection, touched or not: TI09 needs
+ * all five to know which one coverage.py reads. Without `repoFiles` the result is the one above.
  */
-export function selectTestSourcePaths(diff: readonly DiffFile[]): { base: string[]; head: string[] } {
+export function selectTestSourcePaths(
+  diff: readonly DiffFile[],
+  repoFiles?: readonly string[],
+): { base: string[]; head: string[] } {
   const base = new Set<string>();
   const head = new Set<string>();
+  const root = repoFiles === undefined ? null : rootCoverageFilesBySide(diff, repoFiles);
+  for (const path of root?.base ?? []) base.add(path);
+  for (const path of root?.head ?? []) head.add(path);
   for (const file of diff) {
     if (
       (file.status === "modified" || file.status === "deleted" || file.status === "renamed") &&
@@ -156,6 +212,10 @@ export interface TestSourceObject {
   size: number;
 }
 
+const isSetList = (
+  value: ReadonlySet<string> | readonly ReadonlySet<string>[],
+): value is readonly ReadonlySet<string>[] => Array.isArray(value);
+
 /**
  * Decides from object types and sizes alone which files are read. `objects` maps each safe path to its object, or to
  * null when it is absent at that revision. Paths are taken in code-unit order and each gets the first outcome that
@@ -164,23 +224,30 @@ export interface TestSourceObject {
  * take it past `MAX_TEST_SOURCE_TOTAL_BYTES`, which trips it for every later path. Otherwise the file is read and its
  * size is added to the total. Paths are taken in code-unit order, except that the paths in `first` (when given) are
  * taken before all others, each group in code-unit order, so the other paths cannot use up the caps ahead of them.
- * `read` and `dropped` are each returned in path order whatever the order they were planned in.
+ * `first` is one set, or an array of sets taken as tiers in order: a path takes the first tier that holds it, each tier
+ * in code-unit order, then the rest. `read` and `dropped` are each returned in path order whatever the order they were
+ * planned in.
  */
 export function planTestSourceReads(
   paths: readonly string[],
   objects: ReadonlyMap<string, TestSourceObject | null>,
   limits: TestSourceReadLimits = TEST_SOURCE_LIMITS,
-  first?: ReadonlySet<string>,
+  first?: ReadonlySet<string> | readonly ReadonlySet<string>[],
 ): { read: string[]; dropped: TestSourceDrop[] } {
   const read: string[] = [];
   const dropped: TestSourceDrop[] = [];
   let total = 0;
   let tripped = false;
   const unique = [...new Set(paths)].sort(byCodeUnit);
-  const ordered =
-    first === undefined || first.size === 0
-      ? unique
-      : [...unique.filter((path) => first.has(path)), ...unique.filter((path) => !first.has(path))];
+  const tiers: readonly ReadonlySet<string>[] = first === undefined ? [] : isSetList(first) ? first : [first];
+  const ordered = tiers.every((tier) => tier.size === 0)
+    ? unique
+    : [
+        ...tiers.flatMap((tier, i) =>
+          unique.filter((path) => tier.has(path) && !tiers.slice(0, i).some((t) => t.has(path))),
+        ),
+        ...unique.filter((path) => !tiers.some((tier) => tier.has(path))),
+      ];
   for (const path of ordered) {
     if (isUnsafeTestSourcePath(path)) {
       dropped.push({ path, reason: "unsafe-path" });

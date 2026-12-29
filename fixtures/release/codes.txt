@@ -94,3 +94,24 @@ DEPENDENCY_LOOKUP_UNAVAILABLE
 DEPENDENCY_CHECK_INCOMPLETE
 # v0.11.0: the code `git show v0.11.0:packages/core/src/report.ts` adds to v0.10.0's.
 TEST_INTEGRITY_TI17
+# v0.12.0: the code `git show v0.12.0:packages/core/src/report.ts` adds to v0.11.0's.
+POLICY_KEYS_UNKNOWN
+# v0.13.0: the codes `git show v0.13.0:packages/core/src/report.ts` adds to v0.12.0's, in its order.
+CONFIG_BASE_UNREADABLE
+TEST_INTEGRITY_VENDORED_SKIPPED
+UPLOAD_CHANGES_OMITTED
+# v0.17.0: the codes `git show v0.17.0:packages/core/src/report.ts` adds to v0.16.0's, in its order.
+INJECTION_TEXT_UNSCANNED
+SWAP_CHECK_RESULT
+SWAP_REPORT_UNUSABLE
+POLICY_P15
+# v0.18.0: the codes `git show v0.18.0:packages/core/src/report.ts` adds to v0.17.0's, in its order.
+POLICY_P16
+TASK_CONTRACT_UNUSABLE
+TASK_CONTRACT_UNAVAILABLE
+TASK_CONTRACT_SC02
+TASK_CONTRACT_TESTS_NOT_CHECKED
+TASK_CONTRACT_SC03
+TASK_CONTRACT_SCOPE_NOT_CHECKED
+TASK_CONTRACT_APPROVAL_UNUSABLE
+TASK_CONTRACT_APPROVAL_IGNORED

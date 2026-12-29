@@ -13,6 +13,7 @@ import {
   testLanguage,
 } from "./testLines.js";
 import type { Ti03Aliases } from "./ti03Aliases.js";
+import { exitCallLines, isTestRunSetupFile, NODE_EXIT } from "./ti03Exit.js";
 import type { Ti03Category, Ti03Finding } from "./ti03Pairs.js";
 
 type Category = Ti03Category;
@@ -30,15 +31,26 @@ const DETAILS: Readonly<Record<Category, string>> = {
   "cannot-place":
     "A skip was added inside a test body or hook, where the diff cannot tell which test it stops or whether a condition guards it.",
   adds: "A skip was added to a test that no removed line of this file opens, so the diff shows it as new.",
+  "body-existing":
+    "An unconditional skip call was added at the top of the body of a test that existed before this change, so that test no longer runs.",
+  generator:
+    "The callback of a test that existed before this change became a generator function, whose body the test runner does not run, so that test no longer checks anything.",
+  "body-adds": "A skip was added to a test that no removed line of this file opens, so the diff shows it as new.",
+  // Built from parts: core source never spells Node's exit call whole.
+  exit: `An exit call (${NODE_EXIT}, os._exit or sys.exit) was added to a test or test setup file; it can end the test run before the remaining tests run.`,
 };
 
 /** Which category wins when both passes, or two findings, fall on one line. */
 const STRENGTH: Readonly<Record<Category, number>> = {
-  existing: 4,
-  conditional: 3,
-  module: 2,
-  "cannot-place": 1,
-  adds: 0,
+  existing: 8,
+  "body-existing": 7,
+  generator: 6,
+  conditional: 5,
+  module: 4,
+  "body-adds": 3,
+  "cannot-place": 2,
+  adds: 1,
+  exit: 0,
 };
 
 /**
@@ -109,16 +121,16 @@ function goSkip(text: string): SkipLine | null {
 function readSkip(language: TestLanguage, text: string, aliases?: AliasMap): SkipLine | null {
   if (language === "python") return pythonSkip(text, aliases);
   if (language === "go") return goSkip(text);
-  const parsed = parseJsTestCall(text);
+  const parsed = parseJsTestCall(text, aliases);
   return parsed === null ? null : jsSkip(parsed);
 }
 
-/** The names of the JS/TS test-opening lines the file's removed lines held. */
-function removedOpenings(hunks: readonly DiffHunk[]): Set<string> {
+/** The names of the JS/TS test-opening lines the file's removed lines held (read with the base side's aliases). */
+function removedOpenings(hunks: readonly DiffHunk[], aliases?: AliasMap): Set<string> {
   const names = new Set<string>();
   for (const hunk of hunks) {
     for (const entry of hunk.removed) {
-      const parsed = parseJsTestCall(entry.text);
+      const parsed = parseJsTestCall(entry.text, aliases);
       if (parsed !== null && parsed.kind === "call") names.add(parsed.name);
     }
   }
@@ -177,7 +189,7 @@ function findingsOf(
   aliases: { base?: AliasMap; head?: AliasMap },
 ): Found[] {
   const before = removedSkips(hunks, language, aliases.base);
-  const openings = language === "jsts" ? removedOpenings(hunks) : new Set<string>();
+  const openings = language === "jsts" ? removedOpenings(hunks, aliases.base) : new Set<string>();
   const found: Found[] = [];
   for (const hunk of hunks) {
     hunk.added.forEach((entry, index) => {
@@ -210,18 +222,30 @@ function findingsOf(
  * the change does not add (the mode as its severity).
  *
  * The pair pass is `pairs`: what `detectTI03Pairs` found in the base-to-head test pairs, when the test files were
- * compared. Both passes give one finding per line, the stronger category winning (existing, conditional, cannot-place,
- * adds). At most 20 per file (`capFindings`): the existing ones first, then the rest, each on the lowest line numbers,
- * so warn findings can never push a block out. The detail is one
- * fixed sentence per category; no test text reaches a signal.
+ * compared. Both passes give one finding per line, the stronger category winning (existing, body-existing, generator, conditional,
+ * module, body-adds, cannot-place, adds, exit). The pair pass also finds an unconditional `ctx.skip()` or `this.skip()`
+ * at the top of a test body (`body-existing`, or `body-adds` in a test no removed line opens). A third pass reads the
+ * added lines of every JS/TS and Python test file, and of every test setup file (`isTestRunSetupFile`), for an exit
+ * call no removed line accounts for (`exit`). Of the three newer categories, `body-existing` takes the mode as its
+ * severity like `existing` (N1.12: no finding in 1,200 corpus PRs forced to block); `body-adds` and `exit` are `warn`
+ * in every mode, `block` included (`exit`: both of its 2 corpus findings were false). A policy's TI03 severity applies
+ * to all three like any other TI03 finding. At most 20 per file (`capFindings`): the `existing` ones first, then the
+ * other block findings, then the rest, each on the lowest line numbers, so warn findings can never push a block out.
+ * The detail is one fixed sentence per category; no test text reaches a signal.
  *
  * A Python line is also read through the aliases the test file binds with its own top-level `import` / `from` lines
  * (`import pytest as pt`, `from pytest import mark as m`, `from unittest import skipIf as si`). The bindings come from
  * the Python test index (`Ti03Aliases`, its `aliases` field); this module reads no import statement. Removed lines use
- * the base side's map of the file's old path, added lines the head side's map of its path. A side with no text at all (a
- * drop such as `missing`) borrows the other side's map; a side whose text was held but that the index did not index (no
+ * the base side's map of the file's old path, added lines the head side's map of its path. A base side with no text at
+ * all (dropped for any reason) gives the removed lines no aliases; a head side with no text reads its added lines with the
+ * base side's map; a side whose text was held but that the index did not index (no
  * Python index, or a refusal of the file) resolves no aliased spelling, and only the literal ones are read there. The
  * literal spelling is always tried first, so an alias can only add a match.
+ *
+ * A JS/TS line is likewise read through the same-file top-level `const` aliases (`const d = describe.skip;`, then
+ * `d("all", ...)`), taken from the JS/TS test index's own parse (`Ti03Aliases`). A name is read as an alias only when it
+ * is bound exactly once in the file, by that `const`, counted on each side's own text; removed lines use the base side's
+ * map and added lines the head side's, and a JS/TS side never borrows the other side's map.
  */
 export function detectTI03(
   diff: readonly DiffFile[],
@@ -240,12 +264,20 @@ export function detectTI03(
     if (held === undefined || STRENGTH[category] > STRENGTH[held]) lines.set(line, category);
   };
   for (const file of diff) {
-    if (file.hunks === undefined || file.binary === true || !isTestFile(file.path)) continue;
+    if (file.hunks === undefined || file.binary === true) continue;
+    const testFile = isTestFile(file.path);
+    if (!testFile && !isTestRunSetupFile(file.path)) continue;
     const language = testLanguage(file.path);
     if (language === null) continue;
-    const maps = language === "python" ? (aliases?.forFile(file) ?? {}) : {};
-    for (const { line, category } of findingsOf(file, file.hunks, language, maps)) {
-      note(file.path, line, category);
+    if (testFile) {
+      const maps = language === "go" ? {} : (aliases?.forFile(file) ?? {});
+      for (const { line, category } of findingsOf(file, file.hunks, language, maps)) {
+        note(file.path, line, category);
+      }
+    }
+    // An exit call added to a JS/TS or Python test file, or to a test setup file, in any directory.
+    if (language !== "go") {
+      for (const line of exitCallLines(file, language === "python")) note(file.path, line, "exit");
     }
   }
   for (const { path, line, category } of pairs) note(path, line, category);
@@ -254,15 +286,17 @@ export function detectTI03(
     for (const [line, category] of lines) {
       signals.push({
         id: "TI03",
-        severity: category === "existing" ? mode : "warn",
+        severity: category === "existing" || category === "body-existing" || category === "generator" ? mode : "warn",
         path,
         line,
         detail: DETAILS[category],
       });
     }
   }
-  // The skips of existing tests (the mode as their severity) first, also in mode warn, then the rest.
-  const existingFirst = (signal: TestIntegritySignal) => (signal.detail === DETAILS.existing ? 0 : 1);
+  // The skips of existing tests first, also in mode warn; then the other block findings (the body skips of existing
+  // tests, in mode block), so a warn finding never pushes a block out; then the rest.
+  const existingFirst = (signal: TestIntegritySignal) =>
+    signal.detail === DETAILS.existing ? 0 : signal.severity === "block" ? 1 : 2;
   return capFindings(signals, MAX_FINDINGS_PER_FILE, existingFirst).kept.sort(
     (a, b) => byCodeUnit(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0),
   );

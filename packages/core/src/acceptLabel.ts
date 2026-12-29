@@ -1,4 +1,5 @@
 import { withMessageFix } from "./fix/attach.js";
+import { parseIsoInstant } from "./isoInstant.js";
 import {
   type Message,
   type Report,
@@ -6,6 +7,7 @@ import {
   testIntegritySignalMessages,
   verdictOf,
 } from "./report.js";
+import { CONTRACT_APPROVAL_LABEL } from "./spec/types.js";
 import { WHOLE_RUN_SENTENCE_LEADS } from "./testIntegrityUnreadable.js";
 import { hasUnsafeChar } from "./text.js";
 
@@ -33,6 +35,8 @@ export const GITHUB_LOGIN =
 const INVALID_LABEL =
   "the accept-label input must be at most 50 characters and must not contain control or invisible formatting characters";
 
+const RESERVED_LABEL = `the accept-label input must not be ${CONTRACT_APPROVAL_LABEL}: that label approves a task contract, and one label must not do both`;
+
 export type AcceptLabelValidation = { ok: true; label: string } | { ok: false; error: string };
 
 /**
@@ -40,12 +44,15 @@ export type AcceptLabelValidation = { ok: true; label: string } | { ok: false; e
  * case. At most 50 code points and none of the control, invisible or bidirectional characters of text.ts (control
  * characters, zero-width and directional marks, line and paragraph separators, bidirectional embeddings, overrides and
  * isolates, the byte order mark): a right-to-left override in the label would make the fixed hint text around it read
- * differently from what it says. The error is one fixed sentence that never repeats the value.
+ * differently from what it says. Not the label that approves a task contract, in any letter case. The error is one fixed
+ * sentence that never repeats the value.
  */
 export function validateAcceptLabel(raw: string): AcceptLabelValidation {
   const label = raw.trim();
   if (label === "") return { ok: true, label: DEFAULT_ACCEPT_LABEL };
   if ([...label].length > MAX_ACCEPT_LABEL_LENGTH || hasUnsafeChar(label)) return { ok: false, error: INVALID_LABEL };
+  // One label for both would let the approval of a contract accept test-integrity blocks nobody looked at.
+  if (sameName(label, CONTRACT_APPROVAL_LABEL)) return { ok: false, error: RESERVED_LABEL };
   // A spelling of the default in other letter case is the default: the hints, `accepted.label` and the absent
   // `acceptLabel` then all name `pharn/accepted`, as GitHub matches labels case-insensitively anyway.
   return { ok: true, label: isDefaultAcceptLabel(label) ? DEFAULT_ACCEPT_LABEL : label };
@@ -60,11 +67,11 @@ export function isDefaultAcceptLabel(label: string): boolean {
 const asciiLower = (text: string) => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /** Two label names or logins compared as GitHub compares them: ASCII letters case-insensitively, all else exactly. */
-function sameName(a: string, b: string): boolean {
+export function sameName(a: string, b: string): boolean {
   return asciiLower(a) === asciiLower(b);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -83,7 +90,7 @@ export function carriesAcceptLabel(labels: unknown, label: string): boolean | "u
 }
 
 /** Why a label was not honoured. */
-export type AcceptIgnoredReason = "author" | "not-user" | "no-event" | "unreadable";
+export type AcceptIgnoredReason = "author" | "not-user" | "no-event" | "unreadable" | "stale";
 
 export type AcceptDecision = { honoured: true; by: string } | { honoured: false; reason: AcceptIgnoredReason };
 
@@ -91,9 +98,20 @@ export type AcceptDecision = { honoured: true; by: string } | { honoured: false;
  * Decide from a pull request's issue events whether the accept label counts. The newest `labeled` event for the label
  * (compared case-insensitively; the API lists events oldest first) decides: its actor must be a user account whose
  * login is not the PR author's. Anything unreadable is not honoured.
+ *
+ * A label that would count is then judged for staleness, by two rules. `push` present means a push started this run,
+ * and `push.at` is the push time as the payload gave it: the label counts only when it was applied strictly after the
+ * push. And any `head_ref_force_pushed` event in the list at or after the label's time makes it stale. Both fail
+ * closed: a time the rules need that is not in GitHub's form (`parseIsoInstant`) is `unreadable`, and unreadable beats
+ * stale. With no `push` and no force-push event no time is read at all.
  */
-export function decideAcceptLabel(input: { label: string; authorLogin: string; events: unknown }): AcceptDecision {
-  const { label, authorLogin, events } = input;
+export function decideAcceptLabel(input: {
+  label: string;
+  authorLogin: string;
+  events: unknown;
+  push?: { at?: unknown };
+}): AcceptDecision {
+  const { label, authorLogin, events, push } = input;
   if (!Array.isArray(events)) return { honoured: false, reason: "unreadable" };
   let newest: Record<string, unknown> | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -114,6 +132,23 @@ export function decideAcceptLabel(input: { label: string; authorLogin: string; e
   const login = actor.login;
   if (typeof login !== "string" || !GITHUB_LOGIN.test(login)) return { honoured: false, reason: "unreadable" };
   if (sameName(login, authorLogin)) return { honoured: false, reason: "author" };
+  const forcePushes = events.filter(
+    (e): e is Record<string, unknown> => isRecord(e) && e.event === "head_ref_force_pushed",
+  );
+  if (push === undefined && forcePushes.length === 0) return { honoured: true, by: login };
+  // Every time the rules need is read before any is judged, so an unreadable one beats stale.
+  const labelTime = parseIsoInstant(newest.created_at);
+  const pushTime = push === undefined ? undefined : parseIsoInstant(push.at);
+  const forcePushTimes = forcePushes.map((e) => parseIsoInstant(e.created_at));
+  if (labelTime === undefined || (push !== undefined && pushTime === undefined) || forcePushTimes.includes(undefined)) {
+    return { honoured: false, reason: "unreadable" };
+  }
+  if (
+    (pushTime !== undefined && pushTime >= labelTime) ||
+    forcePushTimes.some((t) => t !== undefined && t >= labelTime)
+  ) {
+    return { honoured: false, reason: "stale" };
+  }
   return { honoured: true, by: login };
 }
 
@@ -221,6 +256,7 @@ const IGNORED_BECAUSE: Record<AcceptIgnoredReason, string> = {
   "not-user": "it was not applied by a user account",
   "no-event": "no labeling event for it was found",
   unreadable: "the pull request or its labeling events could not be read",
+  stale: "commits were pushed after the label was applied, so the label must be applied again",
 };
 
 /**

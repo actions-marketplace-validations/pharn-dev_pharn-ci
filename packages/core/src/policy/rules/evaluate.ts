@@ -1,5 +1,8 @@
+import { classifySetupPath } from "../../setup/scan.js";
+import { setupKindConfigures } from "../../setup/summary.js";
 import { byCodeUnit } from "../../text.js";
 import { readSettingsModel, type SettingsReader } from "../settings/model.js";
+import { isPolicySettingsPath } from "../settings/paths.js";
 import type { PolicySettingsOutcome } from "../settings/types.js";
 import type { PolicyRuleId } from "../types.js";
 import { COMPARE_BUDGET, compareUnits } from "./budget.js";
@@ -12,10 +15,11 @@ import { detectP06 } from "./p06.js";
 import { consistencySeverity, detectP07 } from "./p07.js";
 import { detectP08 } from "./p08.js";
 import { detectP09, type SettingsView } from "./p09.js";
-import { detectP10 } from "./p10.js";
 import { detectP11 } from "./p11.js";
 import { detectP13 } from "./p13.js";
 import { detectP14 } from "./p14.js";
+import { detectP15, p15Severity } from "./p15.js";
+import { detectP16, p16Settings, p16Unchecked } from "./p16.js";
 import { reportedProblems } from "./problems.js";
 import { boundDetail, resolveSeverity, strongest } from "./severity.js";
 import type { PolicyEvaluation, PolicyRuleInput, PolicyViolation, RuleFinding } from "./types.js";
@@ -25,17 +29,44 @@ export const MAX_RULE_VIOLATIONS = 50;
 
 const SETTINGS_READERS = ["P02", "P03", "P04", "P05", "P06"] as const satisfies readonly SettingsReader[];
 const SETTINGS_RULES: readonly string[] = SETTINGS_READERS;
+/** The rules whose findings carry their final severity as `fallback`. */
+const RESOLVED_RULES: readonly PolicyRuleId[] = ["P07", "P11", "P15", "P16"];
 /** The cap's order of severities: block first, then warn, then info. */
 const SEVERITY_RANK: Record<PolicyViolation["severity"], number> = { block: 0, warn: 1, info: 2 };
 
+/** True when `path` is a Claude Code settings file or an agent setup file that configures Claude Code. */
+function isClaudeCodePath(path: string): boolean {
+  if (isPolicySettingsPath(path)) return true;
+  const kind = classifySetupPath(path);
+  return kind !== null && setupKindConfigures(kind, "claude-code");
+}
+
 /**
- * Run the org-policy rules (P01 to P11, P13 and P14; there is no P12) over what the check already has, apply the policy's
- * rule severities, sort, and cap every rule id at 50. Pure and deterministic; the input is never mutated.
+ * True when the repository uses Claude Code, or the check cannot prove it did not before this change (fail closed):
+ * any tracked Claude Code setup file or settings file (root or nested), any readable or non-missing Claude Code
+ * settings source, an unavailable diff, or a diff entry touching or removing a Claude Code path.
+ */
+function repositoryUsesClaudeCode(input: PolicyRuleInput): boolean {
+  if (input.agentTools.includes("claude-code")) return true;
+  if (input.repoFiles.some(isClaudeCodePath)) return true;
+  const sources = input.settingsSources;
+  if (sources !== undefined && !("unavailable" in sources)) {
+    if (sources.files.some((file) => isPolicySettingsPath(file.path))) return true;
+    if (sources.dropped.some((drop) => drop.reason !== "missing" && isPolicySettingsPath(drop.path))) return true;
+  }
+  if (input.diff === null) return true;
+  return input.diff.some((entry) => isClaudeCodePath(entry.oldPath) || isClaudeCodePath(entry.path));
+}
+
+/**
+ * Run the org-policy rules (P01 to P09, P11 and P13 to P16; there is no P12, and P10 is no longer judged) over what the
+ * check already has, apply the policy's rule severities, sort, and cap every rule id at 50. Pure and deterministic; the
+ * input is never mutated.
  */
 export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
   const { policy } = input;
   const document = policy.document;
-  const inForce = (policy.source === "app" || policy.source === "file") && document !== null;
+  const inForce = policy.source === "file" && document !== null;
   // P07 is evaluated only when the caller gave the instruction files; only then are its looser file values recorded.
   const consistency =
     input.agentInstructions === null || input.agentInstructions === undefined
@@ -44,13 +75,19 @@ export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
   const lowered = new Set<PolicyRuleId>();
   if (input.agentPolicy?.lowered === true) lowered.add("P11");
   if (consistency?.lowered === true) lowered.add("P07");
+  // P15 is off by default, so its value is resolved once here, whether or not the pull request names an incident: a
+  // policy file the pull request edits that lowers it below its merge-base copy is named either way. An edited policy
+  // file whose merge-base copy was not read makes it fail closed (`p15Severity`).
+  const p15 = p15Severity(policy, input.policyFileBaseUnknown === true);
+  if (p15.lowered) lowered.add("P15");
+  if (p16Settings(policy).lowered) lowered.add("P16");
 
   const resolve = (findings: readonly RuleFinding[]): PolicyViolation[] => {
     const out: PolicyViolation[] = [];
     for (const finding of findings) {
-      // P10 is fixed, and the severities of P07 (`consistencySeverity`) and P11 (`agentPolicy.severity`) are already
-      // resolved: the finding carries them.
-      if (finding.id === "P10" || finding.id === "P07" || finding.id === "P11") {
+      // The severities of P07 (`consistencySeverity`), P11 (`agentPolicy.severity`), P15 (`p15Severity`) and P16
+      // (`p16Settings`) are already resolved: the finding carries them.
+      if (RESOLVED_RULES.includes(finding.id)) {
         out.push({
           id: finding.id,
           severity: finding.fallback,
@@ -62,7 +99,6 @@ export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
       }
       const resolved = resolveSeverity(policy, finding.id, finding.fallback);
       if (resolved.lowered) lowered.add(finding.id);
-      if (resolved.severity === null) continue;
       out.push({
         id: finding.id,
         severity: resolved.severity,
@@ -91,26 +127,15 @@ export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
       P06: (setup?.required_hooks?.length ?? 0) > 0,
     } satisfies Record<SettingsReader, boolean>;
     if ("unavailable" in sources) {
-      // An error when the policy is required, or when a rule whose list the policy sets (P02 to P06) is at block: a
-      // demand that cannot be checked is not met, so a default shallow checkout must not turn the block into a warn.
-      // P02's fixed checks (defaultMode, additionalDirectories) need no list and do not count here, so a policy with
-      // none of the five lists keeps the warn.
-      const required =
-        (policy.source === "app" && document.policy?.required === true) ||
-        SETTINGS_READERS.some((id) => listed[id] && resolveSeverity(policy, id, "block").severity === "block");
+      // An error when the policy sets the list of a rule (P02 to P06, each at block): a demand that cannot be checked is
+      // not met, so a default shallow checkout must not turn the block into a warn. P02's fixed checks (defaultMode,
+      // additionalDirectories) need no list and do not count here, so a policy with none of the five lists keeps the warn.
+      const required = SETTINGS_READERS.some((id) => listed[id]);
       settings = { unavailable: { reason: sources.unavailable, level: required ? "error" : "warn" }, problems: [] };
     } else {
-      const on = (id: PolicyRuleId, listed: boolean) =>
-        listed && resolveSeverity(policy, id, "block").severity !== null;
-      const active = {
-        // P02 also runs with no list: its fixed checks of defaultMode and additionalDirectories need none.
-        P02: on("P02", true),
-        P03: on("P03", listed.P03),
-        P04: on("P04", listed.P04),
-        P05: on("P05", listed.P05),
-        P06: on("P06", listed.P06),
-      };
-      const model = readSettingsModel(sources, document);
+      // P02 also runs with no list: its fixed checks of defaultMode and additionalDirectories need none.
+      const active = { ...listed, P02: true };
+      const model = readSettingsModel(sources, document, { rootUnit: repositoryUsesClaudeCode(input) });
       const over = compareUnits(model, setup, { p02: active.P02, p03: active.P03, p05: active.P05 }) > COMPARE_BUDGET;
       if (active.P02 && !over) settingsFindings.push(...detectP02(model, setup?.forbidden_permissions ?? []));
       if (active.P03 && !over) settingsFindings.push(...detectP03(model, setup?.required_permissions_deny ?? []));
@@ -133,10 +158,11 @@ export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
     ...detectP08(input),
     ...settingsFindings,
     ...detectP07(input, consistency?.severity ?? null),
-    ...detectP10(input),
     ...detectP11(input),
     ...detectP13(input),
     ...detectP14(input),
+    ...detectP15(input),
+    ...detectP16(input),
   ]);
   if (view !== null) {
     for (const violation of first) {
@@ -179,6 +205,8 @@ export function evaluatePolicyRules(input: PolicyRuleInput): PolicyEvaluation {
     lowered: [...lowered].sort(byCodeUnit),
     ignored: [...(input.agentPolicy?.ignored ?? []), ...(consistency?.ignored ?? [])],
     ...(settings === undefined ? {} : { settings }),
+    ...(p15.capped && violations.some((violation) => violation.id === "P15") ? { p15Capped: true as const } : {}),
+    ...(p16Unchecked(input) ? { p16Unchecked: true as const } : {}),
   };
   if (input.agentPr !== null && input.agentPr !== undefined) {
     evaluation.agentPr = { evidence: [...input.agentPr.evidence], incomplete: input.agentPr.incomplete };

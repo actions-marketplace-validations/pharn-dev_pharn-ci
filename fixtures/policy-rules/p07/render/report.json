@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "tool": {
-    "name": "pharn-ci",
+    "name": "pharn-guard",
     "version": "0.4.0"
   },
   "verdict": "warn",
@@ -38,9 +38,8 @@
     "languages": []
   },
   "policy": {
-    "source": "app",
-    "version": 3,
-    "fetchedAt": "2026-10-26T12:00:00.000Z",
+    "source": "input",
+    "version": null,
     "violations": [
       {
         "id": "P07",

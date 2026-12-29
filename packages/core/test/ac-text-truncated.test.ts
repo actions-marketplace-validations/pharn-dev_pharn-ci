@@ -5,8 +5,8 @@ import { messagesOf, runDiff, signalsOf } from "./ac-e1-fix-shared.js";
 import { expectValidReport } from "./schema.js";
 
 // The diff reader keeps at most 5000 changed lines of a file. When a signal reads that file, a finding past the cut is
-// not seen, and the report says so with TEST_INTEGRITY_TEXT_TRUNCATED (warn; an error in mode block for a test file the
-// change modifies, CORE-69) instead of passing in silence. The diffs
+// not seen, and the report says so with TEST_INTEGRITY_TEXT_TRUNCATED (warn; an error in mode block for every file it
+// names, CORE-69 and CORE-407) instead of passing in silence. The diffs
 // are built here, as in ac-ti01-diff-caps: a 5000-line fixture would make ac-stream-diff (which cuts every fixture at
 // every character) run for minutes.
 
@@ -50,7 +50,8 @@ describe("TEST_INTEGRITY_TEXT_TRUNCATED", () => {
     expect(signalsOf(report, "TI04")).toEqual([]);
     const messages = messagesOf(report, CODE);
     expect(messages).toHaveLength(1);
-    // CORE-69: a cut modified test file is an error in mode block (it was a warn); the same cut in warn stays a warn.
+    // CORE-69: a cut modified test file is an error in mode block (it was a warn), and since CORE-407 so is every other
+    // file the message names; the same cut in warn stays a warn.
     expect(messages[0]?.level).toBe("error");
     expect(messagesOf(await runDiff(ONLY_PAST_CUT, "warn"), CODE)[0]?.level).toBe("warn");
     expect(messages[0]?.text).toBe(
@@ -60,12 +61,19 @@ describe("TEST_INTEGRITY_TEXT_TRUNCATED", () => {
 
     const markdown = renderMarkdown(report);
     expect(markdown).toContain(`\`${CODE}\``);
-    // CORE-140: the hint is the code's fix.hint.
-    expect(markdown).toContain("Check the changed test lines past the cut by hand");
+    // CORE-140: the hint is the code's fix.hint. N1.16: it names the files and the linguist-vendored marker, not a
+    // split of the pull request (which shortens neither a long line nor a file past the cut), and in mode block the
+    // comment adds the accept-label sentence.
+    expect(markdown).toContain("Check the named files past the cut by hand");
+    expect(messages[0]?.fix?.hint).toContain("`linguist-vendored` in `.gitattributes` in an earlier pull request");
+    expect(messages[0]?.fix?.hint).not.toContain("split the change");
+    expect(markdown).toContain(
+      "a reviewer who is not the PR author can record that sign-off by applying the accept label",
+    );
   });
 
   it.each([
-    ["the pharn-ci config", ".pharn/ci.yml", (i: number) => `# ${i}`],
+    ["the Pharn Guard config", ".pharn/ci.yml", (i: number) => `# ${i}`],
     ["a workflow", ".github/workflows/ci.yml", (i: number) => `# ${i}`],
     ["a package.json", "package.json", (i: number) => `    "k${i}": "v",`],
     ["a source file", "src/app.ts", (i: number) => `export const v${i} = ${i};`],
@@ -73,6 +81,22 @@ describe("TEST_INTEGRITY_TEXT_TRUNCATED", () => {
     const messages = messagesOf(await runDiff(bigDiff(path, { added: pad(CUT + 1, line) })), CODE);
     expect(messages).toHaveLength(1);
     expect(messages[0]?.text).toContain(`\`${path}\``);
+  });
+
+  it("a workflow cut past the bound in mode warn gives the message at warn and the verdict warn; in mode block an error and fail", async () => {
+    // N1.15: the end-to-end case of CORE-407 for a file that is not a test file (textTruncatedLevel is unit tested).
+    const path = ".github/workflows/ci.yml";
+    const diff = bigDiff(path, { added: pad(CUT + 1, (i) => `# ${i}`) });
+    const warned = await runDiff(diff, "warn");
+    const messages = messagesOf(warned, CODE);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.level).toBe("warn");
+    expect(messages[0]?.text).toContain(`\`${path}\``);
+    expect(warned.verdict).toBe("warn");
+
+    const blocked = await runDiff(diff, "block");
+    expect(messagesOf(blocked, CODE).map((m) => m.level)).toEqual(["error"]);
+    expect(blocked.verdict).toBe("fail");
   });
 
   it("is given in mode warn too, and not in mode off", async () => {

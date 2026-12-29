@@ -36,7 +36,7 @@ const V: Violation[] = [
   v("P06", "block", ".claude/settings.json", 16, "disableAllHooks turns every hook off"),
 ];
 const SETTINGS_TEXT =
-  "P02–P06 could not fully use these agent settings files: `.claude/settings.json` line 6 (`unknown-rule-syntax`). Claude Code skips an unparseable file or entry; pharn-ci never guesses what it meant, and a file it could not read counts against the policy.";
+  "P02–P06 could not fully use these agent settings files: `.claude/settings.json` line 6 (`unknown-rule-syntax`). Claude Code skips an unparseable file or entry; Pharn Guard never guesses what it meant, and a file it could not read counts against the policy.";
 const SETTINGS: Message = { level: "warn", code: "POLICY_SETTINGS_INVALID", text: SETTINGS_TEXT };
 const IGNORED: Message = {
   level: "warn",
@@ -83,7 +83,7 @@ const lineOf = (x: Violation) =>
 describe("the Policy section with P02–P06 and the Settings line", { timeout: 60_000 }, () => {
   it("AC-24: each violation as path:line with its hint, past 10 folded, the Settings line and hint before Ignored, the new codes out of Messages, the hostile path escaped, equal to the golden; no policy renders as before", async () => {
     const core = {
-      ...(await import("@pharn-ci/core")),
+      ...(await import("@pharn-guard/core")),
       check: (await import("./text-coverage.js")).check,
     };
     const base = core.check({
@@ -135,7 +135,8 @@ describe("the Policy section with P02–P06 and the Settings line", { timeout: 6
     const ignoredAt = lines.findIndex((l) => l.startsWith("- ⚠️ Ignored: "));
     expect(ignoredAt).toBeGreaterThan(at + 1);
 
-    // The Messages section leaves the six codes out.
+    // The Messages section leaves out the settings text and each rule message whose findings the section lists (P02, P04,
+    // P05, P06). V has no P03 finding, so the section shows nothing of POLICY_P03 and Messages keeps it (CORE-1253).
     const outside = markdown.replace(section, "");
     expect(
       outside.includes("could not fully use these agent settings files"),
@@ -152,11 +153,14 @@ describe("the Policy section with P02–P06 and the Settings line", { timeout: 6
         })),
       ],
     });
-    for (const id of ["P02", "P03", "P04", "P05", "P06"]) {
+    for (const id of ["P02", "P04", "P05", "P06"]) {
       expect(withRuleMessages.includes(`${id} rule message marker text`), `POLICY_${id} is not in Messages`).toBe(
         false,
       );
     }
+    expect(withRuleMessages.split("\n"), "POLICY_P03 is in Messages").toContain(
+      "- ❌ `POLICY_P03` P03 rule message marker text.",
+    );
 
     // The golden.
     expect(section).toBe(fixture("policy-settings/render/policy-section.md"));

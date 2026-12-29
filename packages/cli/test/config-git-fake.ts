@@ -8,12 +8,18 @@ export const BASE_OID = "1".repeat(40);
 export const HEAD_OID = "2".repeat(40);
 export const MERGE_BASE_OID = "3".repeat(40);
 
-/** A file at the merge base: its text, or a symbolic link with the target it names. */
-export type BaseEntry = string | { symlink: string };
+/** A file at the merge base: its text, raw bytes, or a symbolic link with the target it names. */
+export type BaseEntry = string | Buffer | { symlink: string };
 
 export interface FakeBaseOptions {
   /** The files at the merge base, by repo-relative path. */
   files: Record<string, BaseEntry>;
+  /**
+   * The files in HEAD's committed tree (CORE-426), by repo-relative path. Absent: every `<HEAD_OID>:` lookup is
+   * `missing`, the root included, so a read at HEAD is unreadable and TI14 stays on the diff lines. Given: HEAD's root and
+   * every directory are answered like the merge base's, so a config HEAD lacks reads as no entry.
+   */
+  headFiles?: Record<string, BaseEntry>;
   /** Makes `git merge-base` fail, as with no common history or a shallow clone. */
   noMergeBase?: boolean;
 }
@@ -42,11 +48,19 @@ function buildTree(files: Record<string, BaseEntry>) {
       }
       dir = next;
     }
-    const bytes = Buffer.from(typeof entry === "string" ? entry : entry.symlink, "utf8");
+    const bytes =
+      typeof entry === "string"
+        ? Buffer.from(entry, "utf8")
+        : Buffer.isBuffer(entry)
+          ? entry
+          : Buffer.from(entry.symlink, "utf8");
     const oid = oidOf("blob", bytes);
     objects.set(oid, { type: "blob", bytes });
     paths.set(path, oid);
-    dir.set(segments.at(-1) as string, { mode: typeof entry === "string" ? "100644" : "120000", oid });
+    dir.set(segments.at(-1) as string, {
+      mode: typeof entry === "string" || Buffer.isBuffer(entry) ? "100644" : "120000",
+      oid,
+    });
   }
   const write = (dir: Dir, prefix: string): string => {
     const parts: Buffer[] = [];
@@ -69,10 +83,13 @@ function buildTree(files: Record<string, BaseEntry>) {
 /**
  * `git` and `gitBatch` doubles over the files at the merge base. `git` answers `rev-parse --verify` (HEAD_OID for
  * `HEAD^{commit}`, BASE_OID for any other revision) and `merge-base` (MERGE_BASE_OID, or a failure); everything else
- * goes to `fallback`. `gitBatch` answers `<MERGE_BASE_OID>:<path>` lookups and object reads; anything else is missing.
+ * goes to `fallback`. `gitBatch` answers `<MERGE_BASE_OID>:<path>` lookups and object reads (by id or by
+ * `<revision>:<path>`); anything else is missing.
  */
 export function fakeConfigGit(options: FakeBaseOptions, fallback: (args: string[]) => Promise<string>) {
   const { objects, paths } = buildTree(options.files);
+  const headTree = options.headFiles === undefined ? undefined : buildTree(options.headFiles);
+  if (headTree !== undefined) for (const [oid, object] of headTree.objects) objects.set(oid, object);
   const batchInputs: string[] = [];
   const git = async (args: string[]): Promise<string> => {
     if (args[0] === "rev-parse" && args.includes("--verify")) {
@@ -90,16 +107,22 @@ export function fakeConfigGit(options: FakeBaseOptions, fallback: (args: string[
     if (args.join(" ") === "cat-file --batch-check") {
       const out = lines.map((line) => {
         const at = line.indexOf(":");
-        const oid = at !== -1 && line.slice(0, at) === MERGE_BASE_OID ? paths.get(line.slice(at + 1)) : undefined;
+        const revision = at === -1 ? "" : line.slice(0, at);
+        const tree = revision === MERGE_BASE_OID ? paths : revision === HEAD_OID ? headTree?.paths : undefined;
+        const oid = tree?.get(line.slice(at + 1));
         const object = oid === undefined ? undefined : objects.get(oid);
         return object === undefined ? `${line} missing\n` : `${oid} ${object.type} ${object.bytes.length}\n`;
       });
       return Buffer.from(out.join(""), "utf8");
     }
     if (args.join(" ") === "cat-file --batch") {
-      const parts = lines.map((oid) => {
+      const parts = lines.map((line) => {
+        // Like git, `--batch` takes `<revision>:<path>` as well as an object id.
+        const at = line.indexOf(":");
+        const tree = at === -1 ? undefined : line.slice(0, at) === MERGE_BASE_OID ? paths : headTree?.paths;
+        const oid = at === -1 ? line : (tree?.get(line.slice(at + 1)) ?? line);
         const object = objects.get(oid);
-        if (object === undefined) return Buffer.from(`${oid} missing\n`, "utf8");
+        if (object === undefined) return Buffer.from(`${line} missing\n`, "utf8");
         return Buffer.concat([
           Buffer.from(`${oid} ${object.type} ${object.bytes.length}\n`, "utf8"),
           object.bytes,

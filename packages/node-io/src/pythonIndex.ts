@@ -7,13 +7,16 @@ import {
   type PythonIndexFile,
   type PythonIndexRun,
   type PythonSourceFile,
+  type PythonSourceIndexFile,
+  type PythonSourceIndexResult,
   type PythonSpawnResult,
   planPythonIndex,
+  planPythonSources,
   pythonIndexStdin,
   pythonRunOutcome,
   type TestIndexResult,
-} from "@pharn-ci/core";
-import { PYTHON_BOOTSTRAP, PYTHON_INDEX_SCRIPT } from "./pythonIndexScript.js";
+} from "@pharn-guard/core";
+import { PYTHON_BOOTSTRAP, PYTHON_INDEX_SCRIPT, pythonProgramInput } from "./pythonIndexScript.js";
 
 /** The options every interpreter run gets. */
 export interface PythonSpawnOptions {
@@ -131,12 +134,18 @@ function spawnOptions(): PythonSpawnOptions {
  * Indexes the `.py` files of `files` (every other path is left out) with the interpreter's own parser, in one run.
  * Which files are sent and the caps are decided in core (`planPythonIndex`); the interpreter gets an id and the text
  * of each file, never a path. A missing interpreter, a version older than 3.8, a failed or killed run and unreadable
- * output that breaks the format all give `{ available: false, reason, detail }`. An exception from pharn-ci's own
+ * output that breaks the format all give `{ available: false, reason, detail }`. An exception from Pharn Guard's own
  * mapping of a well-formed output is a bug of ours and escapes.
+ *
+ * `changed` is the changed Python source files (not test files) at HEAD, indexed in the same run after the test files
+ * (core's `planPythonSources`, with caps of their own): the run's `sources` holds one entry per changed file, in order, a
+ * file the plan or the interpreter refused as `{ parsed: false, reason }`. They are sent only when at least one test file
+ * is, and `sources` is present only when `changed` is not empty.
  */
 export async function indexPythonTests(
   files: readonly PythonSourceFile[],
   deps: PythonIndexDeps = {},
+  changed: readonly PythonSourceFile[] = [],
 ): Promise<PythonIndexRun> {
   const plan = planPythonIndex(files);
   if (plan.send.length === 0) {
@@ -149,8 +158,9 @@ export async function indexPythonTests(
   }
   const interpreters = deps.interpreters ?? DEFAULT_INTERPRETERS;
   const spawn = deps.spawn ?? spawnPython;
-  const stdin = pythonIndexStdin(plan.send);
-  const args = ["-I", "-S", "-B", "-c", PYTHON_BOOTSTRAP, PYTHON_INDEX_SCRIPT];
+  const sourcePlan = planPythonSources(changed, plan.send.length);
+  const stdin = pythonProgramInput(PYTHON_INDEX_SCRIPT, pythonIndexStdin([...plan.send, ...sourcePlan.send]));
+  const args = ["-I", "-S", "-B", "-c", PYTHON_BOOTSTRAP];
   const options = spawnOptions();
 
   let outcome: ReturnType<typeof pythonRunOutcome> | null = null;
@@ -167,7 +177,7 @@ export async function indexPythonTests(
       };
     }
     if (result.errorCode === "ENOENT") continue;
-    outcome = pythonRunOutcome(result, plan.send.length, command);
+    outcome = pythonRunOutcome(result, plan.send.length, command, sourcePlan.send.length);
     break;
   }
   if (outcome === null) {
@@ -181,16 +191,28 @@ export async function indexPythonTests(
   const results: readonly TestIndexResult[] = outcome.results;
   const imports = outcome.imports;
   const aliases = outcome.aliases;
+  const selfComparisons = outcome.selfComparisons;
+  const sourceResults = outcome.sources ?? [];
+  const sources: PythonSourceIndexFile[] = sourcePlan.entries.map((entry): PythonSourceIndexFile => {
+    if ("refused" in entry) return { path: entry.path, result: { parsed: false, reason: entry.refused } };
+    return {
+      path: entry.path,
+      result: sourceResults[entry.id - plan.send.length] as PythonSourceIndexResult,
+    };
+  });
   return {
     available: true,
+    ...(changed.length > 0 ? { sources } : {}),
     files: plan.entries.map((entry): PythonIndexFile => {
       if ("refused" in entry) return { path: entry.path, result: { parsed: false, reason: entry.refused } };
       const result = results[entry.id] as TestIndexResult;
       const names = imports[entry.id];
       const pairs = aliases[entry.id];
+      const selfCmps = selfComparisons[entry.id];
       const file: PythonIndexFile = { path: entry.path, result };
       if (names !== undefined) file.imports = names;
       if (pairs !== undefined) file.aliases = pairs;
+      if (selfCmps !== undefined) file.selfComparisons = selfCmps;
       return file;
     }),
   };

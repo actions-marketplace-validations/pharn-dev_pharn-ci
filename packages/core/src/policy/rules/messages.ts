@@ -6,6 +6,14 @@ import { P07_PACKAGE_MANAGER_PREFIX, P07_TEST_RUNNER_PREFIX, P07_UNREAD_DETAIL }
 import { P11_BASE_UNREADABLE_DETAIL, P11_DIFF_UNAVAILABLE_DETAIL } from "./p11.js";
 import { P13_DIFF_UNAVAILABLE_DETAIL } from "./p13.js";
 import { P14_BASE_UNREADABLE_DETAIL, P14_DIFF_UNAVAILABLE_DETAIL } from "./p14.js";
+import {
+  P15_BASE_UNREADABLE_DETAIL,
+  P15_DIFF_UNAVAILABLE_DETAIL,
+  P15_INDEX_UNAVAILABLE_DETAIL,
+  P15_SOURCES_UNAVAILABLE_DETAIL,
+  P15_SWAP_UNDETECTED_DETAIL,
+} from "./p15.js";
+import { P16_DETAIL_PREFIX } from "./p16.js";
 import { levelOf, strongest } from "./severity.js";
 import type { PolicyEvaluation, PolicyViolation } from "./types.js";
 
@@ -23,7 +31,7 @@ function pathsOf(violations: readonly PolicyViolation[]): string[] {
   return [...new Set(violations.flatMap((violation) => (violation.path === null ? [] : [violation.path])))];
 }
 
-/** The fixed words that name each kind of agent evidence in the P11 message; no label, login or file text is ever quoted. */
+/** The fixed words that name each kind of agent evidence in the messages of the agent rules; no label, login or file text is ever quoted. */
 const EVIDENCE_WORDS: Record<AgentEvidence, string> = {
   "author-bot": "a bot author",
   "author-known-agent": "a known agent as author",
@@ -33,8 +41,18 @@ const EVIDENCE_WORDS: Record<AgentEvidence, string> = {
   "commit-extra-login": "a commit by a login the policy lists",
   "co-author-known-agent": "a known agent's Co-authored-by trailer",
   "co-author-extra-login": "a Co-authored-by trailer of a login the policy lists",
+  "trailer-declared": "a commit's Pharn-Agent trailer",
   label: "an agent label",
+  "caller-declared": "a declaration by the caller",
 };
+
+/** The sentence that says why the pull request counts as an agent's; none when the evaluation holds no evidence. */
+function agentEvidence(evaluation: PolicyEvaluation): string[] {
+  const words = (evaluation.agentPr?.evidence ?? []).map((kind) => EVIDENCE_WORDS[kind]);
+  const incomplete = evaluation.agentPr?.incomplete ?? null;
+  if (incomplete !== null) words.push(`evidence it could not read (${codeSpan(incomplete)})`);
+  return words.length === 0 ? [] : [`It counts as an agent PR by: ${words.join("; ")}.`];
+}
 
 /**
  * The distinct (path, line) locations of the kept violations in violation order, the first 20 as `path` line N (or just
@@ -65,7 +83,8 @@ const counted = (n: number, singular: string, plural: string): string => (n === 
 
 /**
  * The message of each rule that has one, from its violations, the number a cap left out and the whole evaluation. P01
- * and P10 have no row: P01 raises the agent setup messages and P10 is the POLICY_UNAVAILABLE message.
+ * has no row: it reports the policy's requirement in its own agent setup messages, marked `rule: "P01"` (see
+ * `buildReport`).
  */
 const RULE_MESSAGES: Partial<
   Record<PolicyRuleId, (violations: PolicyViolation[], omitted: number, evaluation: PolicyEvaluation) => string>
@@ -93,10 +112,7 @@ const RULE_MESSAGES: Partial<
         "This agent pull request edits the policy file, and its version at the merge base could not be read, so the paths that version protects could not be checked.",
       );
     }
-    const words = (evaluation.agentPr?.evidence ?? []).map((kind) => EVIDENCE_WORDS[kind]);
-    const incomplete = evaluation.agentPr?.incomplete ?? null;
-    if (incomplete !== null) words.push(`evidence it could not read (${codeSpan(incomplete)})`);
-    sentences.push(`It counts as an agent PR by: ${words.join("; ")}.`);
+    sentences.push(...agentEvidence(evaluation));
     return sentences.join(" ");
   },
   P13: (violations, omitted, evaluation) => {
@@ -105,7 +121,7 @@ const RULE_MESSAGES: Partial<
     const total = kept.length + omitted;
     if (total > 0) {
       sentences.push(
-        `This agent pull request widens what an agent may do, or changes a file that governs it in a way pharn-ci could not compare, in ${counted(total, "file", "files")}: ${listOf(kept, total)}. What each one widens is in the report's policy violations.`,
+        `This agent pull request widens what an agent may do, or changes a file that governs it in a way Pharn Guard could not compare, in ${counted(total, "file", "files")}: ${listOf(kept, total)}. What each one widens is in the report's policy violations.`,
       );
     }
     if (violations.some((violation) => violation.detail === P13_DIFF_UNAVAILABLE_DETAIL)) {
@@ -113,10 +129,7 @@ const RULE_MESSAGES: Partial<
         "This agent pull request could not be checked for changes to agent settings, MCP configs, workflows and CODEOWNERS, because the diff is unavailable.",
       );
     }
-    const words = (evaluation.agentPr?.evidence ?? []).map((kind) => EVIDENCE_WORDS[kind]);
-    const incomplete = evaluation.agentPr?.incomplete ?? null;
-    if (incomplete !== null) words.push(`evidence it could not read (${codeSpan(incomplete)})`);
-    if (words.length > 0) sentences.push(`It counts as an agent PR by: ${words.join("; ")}.`);
+    sentences.push(...agentEvidence(evaluation));
     return sentences.join(" ");
   },
   P02: (violations, omitted) =>
@@ -213,12 +226,67 @@ const RULE_MESSAGES: Partial<
         "This agent pull request edits the policy file, and its version at the merge base could not be read, so the size caps that version sets could not be checked.",
       );
     }
-    const words = (evaluation.agentPr?.evidence ?? []).map((kind) => EVIDENCE_WORDS[kind]);
-    const incomplete = evaluation.agentPr?.incomplete ?? null;
-    if (incomplete !== null) words.push(`evidence it could not read (${codeSpan(incomplete)})`);
-    sentences.push(`It counts as an agent PR by: ${words.join("; ")}.`);
+    sentences.push(...agentEvidence(evaluation));
     return sentences.join(" ");
   },
+  P15: (violations, omitted, evaluation) => {
+    const sentences: string[] = [];
+    const kept = pathsOf(violations);
+    const total = kept.length + omitted;
+    if (total > 0) {
+      const notListed =
+        omitted > 0 ? ` ${omitted} of ${omitted === 1 ? "them is" : "them are"} not listed in the report.` : "";
+      sentences.push(
+        `This pull request names an incident it fixes, and ${counted(total, "changed source file is", "changed source files are")} not exercised by a test file it adds or modifies: ${listOf(kept, total)}.${notListed} A file counts when such a test file imports it directly and keeps or raises its assertion count.`,
+      );
+    }
+    const why: Array<[string, string]> = [
+      [P15_DIFF_UNAVAILABLE_DETAIL, "the diff is unavailable"],
+      [
+        P15_SOURCES_UNAVAILABLE_DETAIL,
+        "its test files were not read (test integrity is off, the run has no local diff, or the test files could not be read at head)",
+      ],
+      [
+        P15_INDEX_UNAVAILABLE_DETAIL,
+        "the test files it changes could not be compared (the test files at the merge base could not be read, for example in a shallow checkout)",
+      ],
+    ];
+    for (const [detail, reason] of why) {
+      if (violations.some((violation) => violation.detail === detail)) {
+        sentences.push(
+          `This pull request names an incident it fixes, and whether its tests exercise the change could not be checked, because ${reason}.`,
+        );
+      }
+    }
+    if (violations.some((violation) => violation.detail === P15_SWAP_UNDETECTED_DETAIL)) {
+      sentences.push(
+        "This pull request names an incident it fixes, and the swap check found that its changed tests pass on the base sources too, so they do not detect the change.",
+      );
+    }
+    if (violations.some((violation) => violation.detail === P15_BASE_UNREADABLE_DETAIL)) {
+      sentences.push(
+        "This pull request edits the policy file, and its version at the merge base could not be read, so P15 was applied at its strictest level whatever the pull request's version sets.",
+      );
+    }
+    if (evaluation.p15Capped === true) {
+      sentences.push(
+        "The policy sets P15 to block; this release applies P15 as a warning at most, because its evidence (a direct import and an assertion count) blocks too many pull requests whose tests do exercise the change.",
+      );
+    }
+    return sentences.join(" ");
+  },
+  P16: (violations, _omitted, evaluation) => {
+    const why = violations.map((violation) => violation.detail.slice(P16_DETAIL_PREFIX.length)).join("; ");
+    const what = `The org policy requires an agent pull request to carry a task contract, and this one has none that can be used: ${why}.`;
+    return [what, ...agentEvidence(evaluation)].join(" ");
+  },
+};
+
+/** The note of a CLI run under a policy that sets P16 and that was given no contract: it sees no description. */
+const P16_UNCHECKED: Message = {
+  level: "info",
+  code: "TASK_CONTRACT_UNAVAILABLE",
+  text: "The org policy requires an agent pull request to carry a task contract (P16), and no task contract was given (`--task-contract` in the CLI), so this was not judged.",
 };
 
 /** How to make the agent settings files readable: the second sentence of the "not read" message. */
@@ -246,13 +314,13 @@ function settingsInvalidMessage(settings: NonNullable<PolicyEvaluation["settings
   return {
     level: settings.problems.some((problem) => problem.level === "error") ? "error" : "warn",
     code: "POLICY_SETTINGS_INVALID",
-    text: `P02–P06 could not fully use these agent settings files: ${listed}. Claude Code skips an unparseable file or entry; pharn-ci never guesses what it meant, and a file it could not read counts against the policy.`,
+    text: `P02–P06 could not fully use these agent settings files: ${listed}. Claude Code skips an unparseable file or entry; Pharn Guard never guesses what it meant, and a file it could not read counts against the policy.`,
   };
 }
 
 /**
- * One message per rule id that has violations and a row in the table, in id order, then the POLICY_SETTINGS_INVALID
- * message when the settings reader has something to say. The level is the strongest severity of that id's violations:
+ * One message per rule id that has violations and a row in the table, in id order, then the note of a P16
+ * that was not judged, then the POLICY_SETTINGS_INVALID message when the settings reader has something to say. The level is the strongest severity of that id's violations:
  * block is an error, warn a warning, info info.
  */
 export function policyRuleMessages(evaluation: PolicyEvaluation): Message[] {
@@ -268,6 +336,7 @@ export function policyRuleMessages(evaluation: PolicyEvaluation): Message[] {
       text: text(own, evaluation.omitted[id] ?? 0, evaluation),
     });
   }
+  if (evaluation.p16Unchecked === true) messages.push({ ...P16_UNCHECKED });
   if (evaluation.settings !== undefined) {
     const invalid = settingsInvalidMessage(evaluation.settings);
     if (invalid !== null) messages.push(invalid);

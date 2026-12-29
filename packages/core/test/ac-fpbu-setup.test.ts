@@ -56,7 +56,7 @@ const withCode = (report: Report, code: string) => report.messages.filter((m) =>
 
 describe("a file: policy's head copy cannot drop the base copy's setup settings", { timeout: 60_000 }, () => {
   it("AC-6: setup stays required, cursor stays expected, the tracked CLAUDE.local.md keeps its P08, P07 runs at block, and each dropped setting is named", async () => {
-    const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+    const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
     const applyPolicy: Uniting = core.applyPolicy;
     const base: PolicyFileBase = { kind: "document", document: BASE_DOCUMENT };
     const raw: RawInputs = { coverageFile: "coverage/lcov.info" };
@@ -78,8 +78,8 @@ describe("a file: policy's head copy cannot drop the base copy's setup settings"
       ["head deletes setup", { version: 1 }],
     ];
     for (const [name, head] of heads) {
-      const policy: ResolvedPolicy = { source: "file", version: null, path: "policy/org.json", document: head };
-      const application = applyPolicy({ config: {}, raw, resolved: resolved.inputs }, policy, base);
+      const policy: ResolvedPolicy = { source: "file", path: "policy/org.json", document: head };
+      const application = applyPolicy({ resolved: resolved.inputs }, policy, base);
       expect(application.policy, `${name}: applyPolicy returns the policy the run uses`).toBeDefined();
       expect(application.inputs.requireAgentSetup, `${name}: agent setup stays required`).toBe(true);
       expect(application.inputs.expectAgentSetup ?? [], `${name}: cursor stays expected`).toContain("cursor");

@@ -1,3 +1,4 @@
+import ts from "typescript5";
 import { describe, expect, it } from "vitest";
 import { parseUnifiedDiff } from "../src/diff/unified.js";
 import { detectUnexercisedChanges, exerciseCandidates } from "../src/signals/exercise.js";
@@ -74,9 +75,81 @@ describe("resolveRelativeModule", () => {
   });
 
   it("resolves bare, alias, absolute and root-escaping specifiers to nothing", () => {
-    for (const specifier of ["a", "@/a", "~/a", "#a", "/src/a", "src/a", "../../a", ".", ".."]) {
+    for (const specifier of ["a", "@/a", "~/a", "#a", "/src/a", "src/a", "../../a", "...", ".a", "..a"]) {
       expect(resolve("src/a.test.ts", specifier), specifier).toBeNull();
     }
+    expect(resolve("a.test.ts", ".."), "`..` from the root climbs out of it").toBeNull();
+    expect(resolve("src/a.test.ts", "../.."), "and so does `../..` one level down").toBeNull();
+  });
+
+  // CORE-470: `.` and `..` were not resolved, so a test that imports its directory's index with `from '.'` (honojs/hono)
+  // or `from '..'` (TanStack/query) gave no evidence. Node and TypeScript read a specifier whose last segment is `.`,
+  // `..` or empty as a directory: only its index, never a file named like the directory.
+  it("resolves `.`, `..`, `./`, `../` and a specifier ending in `.`, `..` or `/` to the directory's index only", () => {
+    const dirs = new Set(["src/dir/index.tsx", "src/index.js", "index.ts", "src/dir.ts", "src/cart/index.ts"]);
+    const at = (from: string, specifier: string) =>
+      resolveRelativeModule(from, specifier, (candidate) => (dirs.has(candidate) ? candidate : undefined));
+    expect(at("src/dir/a.test.ts", "."), "`.` is the test's own directory").toBe("src/dir/index.tsx");
+    expect(at("src/dir/a.test.ts", "./"), "and so is `./`").toBe("src/dir/index.tsx");
+    expect(at("src/dir/sub/a.test.ts", ".."), "`..` is the parent directory").toBe("src/dir/index.tsx");
+    expect(at("src/dir/sub/a.test.ts", "../"), "and so is `../`").toBe("src/dir/index.tsx");
+    expect(at("src/dir/sub/x/a.test.ts", "../.."), "`../..` two levels up").toBe("src/dir/index.tsx");
+    expect(at("src/dir/sub/a.test.ts", "./.."), "a last segment `..`").toBe("src/dir/index.tsx");
+    expect(at("src/dir/a.test.ts", ".."), "src/index.js, by its own extension").toBe("src/index.js");
+    expect(at("src/a.test.ts", ".."), "the repository root's index").toBe("index.ts");
+    expect(at("a.test.ts", "."), "from a file at the root").toBe("index.ts");
+    expect(at("src/x/a.test.ts", "../dir"), "control: a path with a name tries the file src/dir.ts first").toBe(
+      "src/dir.ts",
+    );
+    expect(at("src/x/a.test.ts", "../dir/"), "a trailing `/` names the directory only").toBe("src/dir/index.tsx");
+    expect(at("src/dir/sub/a.test.ts", "../../dir/."), "so does a last segment `.`").toBe("src/dir/index.tsx");
+    expect(at("src/other/a.test.ts", "."), "a directory with no index resolves to nothing").toBeNull();
+  });
+});
+
+// CORE-1615: a JavaScript extension names the TypeScript files TypeScript's own resolver tries for it, in its order. Each
+// row is held against `ts.resolveModuleName` (moduleResolution bundler and nodenext) over every subset of the four files.
+describe("resolveRelativeModule and TypeScript on a JavaScript extension", () => {
+  const SOURCES = ["src/a.ts", "src/a.tsx", "src/a.mts", "src/a.cts"];
+  const subsets = Array.from({ length: 2 ** SOURCES.length }, (_, bits) =>
+    SOURCES.filter((_, i) => (bits & (1 << i)) !== 0),
+  );
+  const both: Array<[string, string | null, string | null]> = [
+    // specifier, with all four files, without the first answer
+    ["./a.js", "src/a.ts", "src/a.tsx"],
+    ["./a.jsx", "src/a.tsx", "src/a.ts"],
+    ["./a.mjs", "src/a.mts", null],
+    ["./a.cjs", "src/a.cts", null],
+  ];
+  for (const [specifier, first, second] of both) {
+    it(`${specifier} names ${first}, then ${second ?? "nothing"}, as TypeScript does`, () => {
+      const resolveIn = (files: readonly string[]) =>
+        resolveRelativeModule("src/a.test.ts", specifier, (path) => (files.includes(path) ? path : undefined));
+      expect(resolveIn(SOURCES)).toBe(first);
+      expect(resolveIn(SOURCES.filter((path) => path !== first))).toBe(second);
+      for (const files of subsets) {
+        const host = {
+          fileExists: (path: string) => files.some((file) => path === `/${file}`),
+          readFile: () => undefined,
+          directoryExists: () => true,
+        };
+        for (const [module, moduleResolution] of [
+          [ts.ModuleKind.ESNext, ts.ModuleResolutionKind.Bundler],
+          [ts.ModuleKind.NodeNext, ts.ModuleResolutionKind.NodeNext],
+        ] as const) {
+          const options = { module, moduleResolution, jsx: ts.JsxEmit.Preserve };
+          const found = ts.resolveModuleName(specifier, "/src/a.test.ts", options, host).resolvedModule;
+          expect(resolveIn(files), files.join(" ")).toBe(found?.resolvedFileName.slice(1) ?? null);
+        }
+      }
+    });
+  }
+
+  it("the path itself still comes first, and a .js specifier names no other JavaScript file", () => {
+    const at = (specifier: string, ...files: string[]) =>
+      resolveRelativeModule("src/a.test.ts", specifier, (path) => (files.includes(path) ? path : undefined));
+    expect(at("./a.js", "src/a.js", "src/a.ts", "src/a.tsx")).toBe("src/a.js");
+    expect(at("./a.js", "src/a.jsx", "src/a.mts", "src/a.js/index.ts")).toBeNull();
   });
 });
 

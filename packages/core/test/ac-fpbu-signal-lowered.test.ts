@@ -32,7 +32,6 @@ type Uniting = (
 
 const filePolicy = (document: PolicyDocument): ResolvedPolicy => ({
   source: "file",
-  version: null,
   path: "policy/org.json",
   document,
 });
@@ -54,14 +53,14 @@ function ignoredNames(report: Report): string[] {
 
 /** The signals fixture through applyPolicy (with the base copy) and check(), in mode block from the input. */
 async function run(head: PolicyDocument, base: PolicyFileBase): Promise<Report> {
-  const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+  const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
   const raw: RawInputs = { coverageFile: "coverage/lcov.info", testIntegrity: "block" };
   const resolved = core.resolveInputs({}, raw, TEXT);
   expect(resolved.ok).toBe(true);
   // Narrows the type only: the expect above has already failed the test when resolveInputs did not succeed.
   if (!resolved.ok) throw new Error("resolveInputs failed");
   const applyPolicy: Uniting = core.applyPolicy;
-  const application = applyPolicy({ config: {}, raw, resolved: resolved.inputs }, filePolicy(head), base);
+  const application = applyPolicy({ resolved: resolved.inputs }, filePolicy(head), base);
   expect(application.policy, "applyPolicy returns the policy the run uses").toBeDefined();
   const report = core.check({
     version: "0.1.0",

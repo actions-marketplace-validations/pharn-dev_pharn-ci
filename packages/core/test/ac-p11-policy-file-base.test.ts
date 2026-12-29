@@ -14,7 +14,7 @@ const REPO_ROOT = "/home/runner/work/demo/demo";
 const POLICY_PATH = ".pharn/policy.json";
 const META: ReportMeta = {
   event: "pull_request",
-  repository: "pharn-dev/pharn-ci",
+  repository: "pharn-dev/pharn-guard",
   repositoryId: 123,
   prNumber: 68,
   headSha: "b".repeat(40),
@@ -51,7 +51,6 @@ async function run(
     meta: META,
     policy: {
       source: "file",
-      version: null,
       path: POLICY_PATH,
       document: JSON.parse(fixture("policy-rules/p11/edited-file/head.json")),
     },

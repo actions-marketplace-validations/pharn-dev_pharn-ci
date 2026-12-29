@@ -30,7 +30,7 @@ type Uniting = (
 
 describe("a file: policy's head copy cannot lower the mode its merge-base copy set", { timeout: 60_000 }, () => {
   it("AC-5: base mode block, head warn / key deleted / test_integrity deleted: the report's mode is block and test_integrity.mode is recorded looser", async () => {
-    const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+    const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
     const applyPolicy: Uniting = core.applyPolicy;
     const base: PolicyFileBase = { kind: "document", document: { version: 1, test_integrity: { mode: "block" } } };
     const raw: RawInputs = { coverageFile: "coverage/lcov.info" };
@@ -45,8 +45,8 @@ describe("a file: policy's head copy cannot lower the mode its merge-base copy s
       ["head deletes test_integrity", { version: 1 }],
     ];
     for (const [name, head] of heads) {
-      const policy: ResolvedPolicy = { source: "file", version: null, path: "policy/org.json", document: head };
-      const application = applyPolicy({ config: {}, raw, resolved: resolved.inputs }, policy, base);
+      const policy: ResolvedPolicy = { source: "file", path: "policy/org.json", document: head };
+      const application = applyPolicy({ resolved: resolved.inputs }, policy, base);
       expect(application.policy, `${name}: applyPolicy returns the policy the run uses`).toBeDefined();
       expect(application.ignored, name).toContainEqual(
         expect.objectContaining({ setting: "test_integrity.mode", reason: "looser" }),

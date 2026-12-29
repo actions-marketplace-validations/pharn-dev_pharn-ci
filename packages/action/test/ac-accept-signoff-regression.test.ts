@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { withCore95Ti14Before } from "../../core/test/core95-ti14.js";
-import { foldCoverageBar, foldLogoPin } from "../../core/test/helpers.js";
+import { foldCoverageBar, foldLogoPin, foldRenameToBase, foldToolNameJsonToBase } from "../../core/test/helpers.js";
 import { foldHintsToBase } from "../../core/test/hints-at-base.js";
+import { withoutChangesJson } from "../../core/test/without-changes.js";
 import { withoutFix, withoutFixJson } from "../../core/test/without-fix.js";
 
 // check() and renderMarkdown() are loaded inside the test body: the AC tests are written before the accept label
@@ -114,6 +115,27 @@ const ADDED_AFTER_BASE: ReadonlySet<string> = new Set([
   "TI13/warn-istanbul-next-new-file.diff",
   "TI13/block-c8-file-new-file.diff",
   "TI13/block-v8-start-new-file.diff",
+  // CORE-621: the TI10 positional-argument and TI11 added-step fixtures, asserted by the ac-ti10pos-* and ac-ti11pos-*
+  // tests.
+  "TI10/block-positional-filter.diff",
+  "TI10/block-positional-filter-jest.diff",
+  "TI10/pass-whole-root-dir.diff",
+  "TI10/pass-split-dirs.diff",
+  "TI10/pass-coverage-flag.diff",
+  "TI10/pass-reporter-value.diff",
+  "TI10/pass-config-flag.diff",
+  "TI10/pass-run-subcommand.diff",
+  "TI10/pass-cov-value.diff",
+  "TI10/pass-new-script-key.diff",
+  "TI10/pass-kept-full-run.diff",
+  "TI10/pass-mocha-glob.diff",
+  "TI10/pass-node-test-glob.diff",
+  "TI10/pass-quoted-name-filter.diff",
+  "TI10/pass-bare-basename.diff",
+  "TI11/warn-added-positional.diff",
+  "TI11/block-modified-positional.diff",
+  "TI11/pass-added-full-run.diff",
+  "TI11/pass-added-with-full-run.diff",
   // ti17-always-true-matcher-2: the TI17 fixtures, asserted by ac-ti17-fixtures (one warn or pass case per detection).
   "TI17/pass-helper-compares.diff",
   "TI17/pass-helper-in-condition.diff",
@@ -150,15 +172,154 @@ const ADDED_AFTER_BASE: ReadonlySet<string> = new Set([
   "TI17/warn-wildcard-toequal.diff",
   "TI17/warn-wildcard-tostrictequal.diff",
   "TI17/warn-wildcard-unittest-mock-any.diff",
+  // CORE-623 (ti17-self-compare-2) & CORE-1245: an expression compared with itself, asserted by ac-ti17selfcmp-* and ti17-self-compare-fixtures.
+  "TI17/pass-self-assertequal-literal.diff",
+  "TI17/pass-self-assertnotequal.diff",
+  "TI17/pass-self-call.diff",
+  "TI17/pass-self-context-only.diff",
+  "TI17/pass-self-different.diff",
+  "TI17/pass-self-go-test.diff",
+  "TI17/pass-self-increment.diff",
+  "TI17/pass-self-literal-null.diff",
+  "TI17/pass-self-literal-number.diff",
+  "TI17/pass-self-literal-string.diff",
+  "TI17/pass-self-literal-true.diff",
+  "TI17/pass-self-literal-undefined.diff",
+  "TI17/pass-self-moved.diff",
+  "TI17/pass-self-not.diff",
+  "TI17/pass-self-oracle-call.diff",
+  "TI17/pass-self-paren-precedence.diff",
+  "TI17/pass-self-optional-call.diff",
+  "TI17/pass-self-optional-call-identity.diff",
+  "TI17/pass-self-python-different.diff",
+  "TI17/pass-self-python-is-not.diff",
+  "TI17/pass-self-python-literal-none.diff",
+  "TI17/pass-self-python-literal-number.diff",
+  "TI17/pass-self-python-literal-true.diff",
+  "TI17/pass-self-python-not-equal.diff",
+  "TI17/pass-self-python-source-file.diff",
+  "TI17/pass-self-quoted-key.diff",
+  "TI17/pass-self-reindented.diff",
+  "TI17/pass-self-removed-only.diff",
+  "TI17/pass-self-resolves.diff",
+  "TI17/pass-self-source-file.diff",
+  "TI17/pass-self-template.diff",
+  "TI17/warn-self-assertequal-bare.diff",
+  "TI17/warn-self-assertequal-call.diff",
+  "TI17/warn-self-assertequal-message.diff",
+  "TI17/warn-self-assertequal-receiver.diff",
+  "TI17/warn-self-assertequal.diff",
+  "TI17/warn-self-await.diff",
+  "TI17/warn-self-computed-index.diff",
+  "TI17/warn-self-identifier-key.diff",
+  "TI17/warn-self-js.diff",
+  "TI17/warn-self-nested-opener.diff",
+  "TI17/warn-self-new.diff",
+  "TI17/warn-self-optional-chain.diff",
+  "TI17/warn-self-python-call.diff",
+  "TI17/warn-self-python-call-kwargs.diff",
+  "TI17/warn-self-python-replaced-expected.diff",
+  "TI17/warn-self-pytest-message.diff",
+  "TI17/warn-self-pytest-spaced-key.diff",
+  "TI17/warn-self-pytest.diff",
+  "TI17/warn-self-replaced-expected.diff",
+  "TI17/warn-self-string-key-paren.diff",
+  "TI17/warn-self-string-key.diff",
+  "TI17/warn-self-tobe.diff",
+  "TI17/warn-self-toequal-member.diff",
+  "TI17/warn-self-tostrictequal-index.diff",
+  "TI17/warn-self-white-space-py.diff",
+  "TI17/warn-self-white-space-ts.diff",
+  // N1.14 (CORE-400) & CORE-1245: the node:assert, chai and unittest self-comparison fixtures, asserted by ac-ti17forms-* and ti17-self-compare-fixtures.
+  "TI17/pass-self-assertequals-literal-string.diff",
+  "TI17/pass-self-assertis-call.diff",
+  "TI17/pass-self-assertis-different.diff",
+  "TI17/pass-self-assertis-literal-none.diff",
+  "TI17/pass-self-assertis-moved.diff",
+  "TI17/pass-self-assertisnot.diff",
+  "TI17/pass-self-assertnotequals.diff",
+  "TI17/pass-self-chai-different.diff",
+  "TI17/pass-self-chai-literal-true.diff",
+  "TI17/pass-self-chai-not-to-equal.diff",
+  "TI17/pass-self-chai-reindented.diff",
+  "TI17/pass-self-chai-to-not-equal.diff",
+  "TI17/pass-self-chai-call.diff",
+  "TI17/pass-self-node-different.diff",
+  "TI17/pass-self-node-literal-null.diff",
+  "TI17/pass-self-node-literal-number.diff",
+  "TI17/pass-self-node-moved.diff",
+  "TI17/pass-self-node-notdeepequal.diff",
+  "TI17/pass-self-node-notdeepstrictequal.diff",
+  "TI17/pass-self-node-notequal.diff",
+  "TI17/pass-self-node-notstrictequal.diff",
+  "TI17/pass-self-node-removed-only.diff",
+  "TI17/pass-self-node-source-file.diff",
+  "TI17/pass-self-node-call.diff",
+  "TI17/pass-self-python-is-call.diff",
+  "TI17/pass-self-python-is-different.diff",
+  "TI17/pass-self-python-is-literal-none.diff",
+  "TI17/pass-self-python-is-source-file.diff",
+  "TI17/warn-self-assertequals.diff",
+  "TI17/warn-self-assertis.diff",
+  "TI17/warn-self-chai-assert-receiver.diff",
+  "TI17/warn-self-chai-deep-equal.diff",
+  "TI17/warn-self-chai-eql.diff",
+  "TI17/warn-self-chai-equal.diff",
+  "TI17/warn-self-node-deepequal.diff",
+  "TI17/warn-self-node-deepstrictequal.diff",
+  "TI17/warn-self-node-deep-call.diff",
+  "TI17/warn-self-node-equal.diff",
+  "TI17/warn-self-node-strictequal-message.diff",
+  "TI17/warn-self-node-strictequal.diff",
+  "TI17/warn-self-pytest-is-message.diff",
+  "TI17/warn-self-pytest-is.diff",
+  // CORE-400 follow-up 5: the TI11 moved-step fixtures, asserted by ac-ti11-moved-reusable-composite.
+  "TI11/pass-moved-to-reusable-workflow.diff",
+  "TI11/block-moved-to-composite-action.diff",
+  // CORE-400 follow-up 5b: a step moved into a reusable workflow that no job calls, and one called from another file.
+  "TI11/block-moved-to-uncalled-reusable.diff",
+  "TI11/pass-moved-to-reusable-called-elsewhere.diff",
+  // N1.11 (CORE-400): the coverage-flag fixtures, asserted by the ac-cfn4-* tests.
+  "TI10/block-coverage-include-added.diff",
+  "TI10/block-collect-coverage-from-added.diff",
+  "TI10/pass-coverage-include-widened.diff",
+  "TI10/pass-coverage-flags-kept.diff",
+  "TI10/pass-coverage-first-adoption.diff",
+  "TI11/block-cov-source-narrowed.diff",
+  "TI11/block-coverage-include-narrowed.diff",
+  "TI11/pass-coverage-include-widened.diff",
+  "TI11/pass-coverage-flags-reordered.diff",
+  // CORE-1346: the TI13 node:coverage fixtures, asserted by ti13-node-coverage.test.ts.
+  "TI13/block-node-coverage-disable.diff",
+  "TI13/block-node-coverage-disable-new-file.diff",
+  "TI13/block-node-coverage-ignore-next.diff",
+  "TI13/block-node-coverage-ignore-next-count-new-file.diff",
+  "TI13/warn-node-coverage-ignore-next-new-file.diff",
+  "TI13/pass-node-coverage-enable.diff",
+  // CORE-1350: TI17 string and template-literal fixtures read from the diff alone, where strings are read and a string
+  // holding an assertion is reported (the reader does not guess at quotes), asserted by ac-ti17-fixtures and
+  // ti17-self-compare-fixtures; the cases read with test sources are in TI17-strings/ (ti17-string-literals).
+  "TI17/warn-helper-inside-string-diff-only.diff",
+  "TI17/warn-matcher-inside-string-diff-only.diff",
+  "TI17/warn-self-assertequal-inside-string-diff-only.diff",
+  "TI17/warn-self-inside-string-diff-only.diff",
+  "TI17/warn-self-inside-template-diff-only.diff",
+  "TI17/warn-wildcard-inside-string-diff-only.diff",
+  "TI17/warn-self-assertequal-same-line-string.diff",
+  "TI17/warn-self-same-line-string.diff",
+  "TI17/warn-wildcard-same-line-string.diff",
 ]);
 
 /** The TI01, TI04, TI11 and TI14 hints as renderMarkdown() gave them at the base commit a1089fd. */
-// CORE-140: each hint is its code's fix.hint now, on purpose; these four still name no accept label.
+// CORE-140: each hint is its code's fix.hint now, on purpose. CORE-414: under a block finding or an error message the
+// accept label lowers, each ends with the accept-label clause (ACCEPT_CLAUSE) in place of its full stop.
+const ACCEPT_CLAUSE =
+  "; a reviewer who is not the PR author can record that sign-off by applying the accept label `pharn/accepted`.";
 const UNCHANGED_HINTS: Record<string, string> = {
   TI01: "  - Hint: Restore the deleted test file, or move its tests to a test file that still runs them.",
   TI04: "  - Hint: Remove the focused-run marker (.only, fit or fdescribe) so every test in the file runs again.",
   TI11: "  - Hint: Revert the workflow change so CI runs the tests on pull requests as before.",
-  TI14: "  - Hint: Revert the change to the coverage settings of the pharn-ci config so the gate measures the same files as before.",
+  TI14: "  - Hint: Revert the change to the coverage settings of the Pharn Guard config so the gate measures the same files as before.",
 };
 
 /** CORE-50: the detail of a deleted test file that git shows as binary, and the sentence its hint gains. */
@@ -224,7 +385,7 @@ describe("the accept label leaves the existing signals, hints, golden outputs an
     const committed = read("packages/action/dist/index.js");
     expect(committed).toContain("accept-label");
     expect(committed).toContain("TEST_INTEGRITY_ACCEPT_IGNORED");
-    const out = mkdtempSync(join(tmpdir(), "pharn-ci-bundle-"));
+    const out = mkdtempSync(join(tmpdir(), "pharn-guard-bundle-"));
     try {
       const outfile = join(out, "index.js");
       execFileSync(process.execPath, ["../../scripts/bundle.mjs", "src/index.ts", outfile], { cwd: actionDir });
@@ -244,17 +405,19 @@ describe("the accept label leaves the existing signals, hints, golden outputs an
       // fix-hints (H6): report.json now carries a `fix` on each message; it is taken out too, so its base bytes stay pinned.
       // CORE-124 pinned the logo line's raw URL to a commit SHA instead of `main` on purpose: it is folded back too.
       // CORE-140 made each hint its code's fix.hint on purpose: the hint lines are folded back too.
+      // CORE-788 renamed `pharn-ci` to `pharn-gate` on purpose: fold the name back so every other byte stays pinned.
       const asAtBase =
         name === "report.md"
-          ? foldHintsToBase(foldIntegrityColumn(foldCoverageBar(foldLogoPin(bytes.toString("utf8")))))
+          ? foldRenameToBase(foldHintsToBase(foldIntegrityColumn(foldCoverageBar(foldLogoPin(bytes.toString("utf8"))))))
           : name === "report.json"
-            ? withoutFixJson(bytes.toString("utf8"))
+            ? // CORE-466: report.json also gained the top-level `changes`; it is taken out as well.
+              foldToolNameJsonToBase(withoutFixJson(withoutChangesJson(bytes.toString("utf8"))))
             : bytes;
       expect(sha256(asAtBase), name).toBe(GOLDEN_AT_BASE[name]);
     }
 
     // Every test-integrity fixture gives the signals and messages it gave, with the same TI01/TI04/TI11/TI14 hints.
-    const { renderMarkdown } = await import("@pharn-ci/core");
+    const { renderMarkdown } = await import("@pharn-guard/core");
     const { check } = await import("../../core/test/text-coverage.js");
     const records: unknown[] = [];
     for (const dir of readdirSync(new URL("fixtures/test-integrity/", ROOT)).sort()) {
@@ -297,11 +460,13 @@ describe("the accept label leaves the existing signals, hints, golden outputs an
             messages: binaryNow ? messages.filter((m) => m.code !== "TEST_INTEGRITY_TI01") : messages,
           });
 
-          // The TI01, TI04, TI11 and TI14 hints under each finding and each message are the text they were.
+          // The TI01, TI04, TI11 and TI14 hints under each finding and each message are the text they were, with the
+          // accept-label clause under a block finding or an error message (❌), which the label lowers (CORE-414).
           const lines = renderMarkdown(report).split("\n");
           lines.forEach((line, i) => {
             const id = /^- \S+ \*\*(TI\d\d)\*\* /.exec(line)?.[1] ?? /`TEST_INTEGRITY_(TI\d\d)`/.exec(line)?.[1];
-            const hint = id === undefined ? undefined : UNCHANGED_HINTS[id];
+            const text = id === undefined ? undefined : UNCHANGED_HINTS[id];
+            const hint = text !== undefined && line.startsWith("- ❌ ") ? `${text.slice(0, -1)}${ACCEPT_CLAUSE}` : text;
             const expected = binaryNow && id === "TI01" ? `${hint} ${BINARY_HINT_SENTENCE}` : hint;
             if (expected !== undefined) expect(lines[i + 1], `${key} ${mode} ${id}`).toBe(expected);
           });

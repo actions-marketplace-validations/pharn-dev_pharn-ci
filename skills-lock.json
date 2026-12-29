@@ -1,78 +1,87 @@
 {
-  "version": 2,
   "skills": {
     "phargus-diagnose": {
-      "source": "pharn-dev/skills",
-      "sourceType": "github",
+      "commit": "473dc9ed90873bb4a42331fd2a406739fe83dfe8",
+      "computedHash": "57de6d694277ad9798b83e7834728639284bfeaeb63a5b2be0a253bb86030530",
       "skillPath": "plugins/phargus/skills/phargus-diagnose/SKILL.md",
-      "computedHash": "5e01960cf22fd1602c914bc77429f166922643a401bff91904b5fd85909f8560"
+      "source": "pharn-dev/skills",
+      "sourceType": "github"
     },
     "phargus-memory": {
-      "source": "pharn-dev/skills",
-      "sourceType": "github",
+      "commit": "473dc9ed90873bb4a42331fd2a406739fe83dfe8",
+      "computedHash": "ca40f78ac41d7ca6f026b387686adc6122df4d2eac8508b1fb7b98480a98c74d",
       "skillPath": "plugins/phargus/skills/phargus-memory/SKILL.md",
-      "computedHash": "ca29e28c32847160ff7feaa519b86803f6b5ac611be4f19140c4157550f2fc78"
+      "source": "pharn-dev/skills",
+      "sourceType": "github"
     },
     "phargus-rules": {
-      "source": "pharn-dev/skills",
-      "sourceType": "github",
+      "commit": "473dc9ed90873bb4a42331fd2a406739fe83dfe8",
+      "computedHash": "3e5823b6929d6b05252f8f77d4dd6f275aee19799d9ff023cf279dd55b2da004",
       "skillPath": "plugins/phargus/skills/phargus-rules/SKILL.md",
-      "computedHash": "1998ec95d467e081996e023db9d200546376a04f151cb21d8aab19b18dadbc9c"
+      "source": "pharn-dev/skills",
+      "sourceType": "github"
     },
     "phargus-setup": {
-      "source": "pharn-dev/skills",
-      "sourceType": "github",
+      "commit": "473dc9ed90873bb4a42331fd2a406739fe83dfe8",
+      "computedHash": "061fedacf34af27a0b2cd57e77b956a3e5ada728c64103dd1021177a6fcb3b1c",
       "skillPath": "plugins/phargus/skills/phargus-setup/SKILL.md",
-      "computedHash": "bd59e368f1c8aad5756f1747101af6bbd5f7d92c892c8bf81ecc38298b62818d"
+      "source": "pharn-dev/skills",
+      "sourceType": "github"
     },
     "phargus-verify": {
-      "source": "pharn-dev/skills",
-      "sourceType": "github",
+      "commit": "473dc9ed90873bb4a42331fd2a406739fe83dfe8",
+      "computedHash": "4c2b8c24683786f173eca9cc391902a562624bb741250345c9a5f071c279e50b",
       "skillPath": "plugins/phargus/skills/phargus-verify/SKILL.md",
-      "computedHash": "5445eadad9f3b88320db503154fe92187e94ca895650ec31b054ac7b244fc4cc"
-    },
-    "pharn-ci-cover": {
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn-ci/skills/pharn-ci-cover/SKILL.md",
-      "computedHash": "a29fac1c1f54034a6ea58d3ed18a42849f8e58557efda64678ddfa04b3f64af4"
+      "sourceType": "github"
     },
-    "pharn-ci-explain": {
+    "pharn-guard-cover": {
+      "commit": "5b7caf8cd1eb3f738632ba23470b114aaa78c1b9",
+      "computedHash": "d8ce544362f73cfb32ffeae34d49d295d6c65973897226437616fb781e5c1823",
+      "ref": "pharn-guard-v0.9.0",
+      "skillPath": "plugins/pharn-guard/skills/pharn-guard-cover/SKILL.md",
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn-ci/skills/pharn-ci-explain/SKILL.md",
-      "computedHash": "b2bf1c6c629401f16998099d0f370696dc255ba76caacb4993f8c027ffb0bd13"
+      "sourceType": "github"
     },
-    "pharn-ci-fix": {
+    "pharn-guard-explain": {
+      "commit": "5b7caf8cd1eb3f738632ba23470b114aaa78c1b9",
+      "computedHash": "01906ae57303c40f5370a2d7f69860dc431fe38b68c83646326c42d9069af12d",
+      "ref": "pharn-guard-v0.9.0",
+      "skillPath": "plugins/pharn-guard/skills/pharn-guard-explain/SKILL.md",
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn-ci/skills/pharn-ci-fix/SKILL.md",
-      "computedHash": "ba68f44ca00112c6c3066c13caf2b6c4e96ccd34a560b39db4b51b355f33fc50"
+      "sourceType": "github"
     },
-    "pharn-ci-install": {
+    "pharn-guard-fix": {
+      "commit": "5b7caf8cd1eb3f738632ba23470b114aaa78c1b9",
+      "computedHash": "5afea9d605b8d82369d669faed97d7ebcaa023d405cc94072c6a0c88deb1e1f7",
+      "ref": "pharn-guard-v0.9.0",
+      "skillPath": "plugins/pharn-guard/skills/pharn-guard-fix/SKILL.md",
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn-ci/skills/pharn-ci-install/SKILL.md",
-      "computedHash": "ea3f33ee6cb6824d4d518afe89cd8c673772464df3b0871d5374bc0b99537c5a"
+      "sourceType": "github"
     },
-    "pharn-ci-policy": {
+    "pharn-guard-install": {
+      "commit": "5b7caf8cd1eb3f738632ba23470b114aaa78c1b9",
+      "computedHash": "d214ccdfa9f4a28b696f414596d9a1b455842bdb40c0a778f00938e6feeb6cf4",
+      "ref": "pharn-guard-v0.9.0",
+      "skillPath": "plugins/pharn-guard/skills/pharn-guard-install/SKILL.md",
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn-ci/skills/pharn-ci-policy/SKILL.md",
-      "computedHash": "7fbf415db87981d33190d8ae1f8a74777fadce26d3f1bb420dfe9030bf786511"
+      "sourceType": "github"
     },
-    "pharn-cli": {
+    "pharn-guard-policy": {
+      "commit": "5b7caf8cd1eb3f738632ba23470b114aaa78c1b9",
+      "computedHash": "71e7ec354f125a888744348597b8c03c018b034acd6864eb93e97c3040afe1cc",
+      "ref": "pharn-guard-v0.9.0",
+      "skillPath": "plugins/pharn-guard/skills/pharn-guard-policy/SKILL.md",
       "source": "pharn-dev/skills",
-      "sourceType": "github",
-      "skillPath": "plugins/pharn/skills/pharn-cli/SKILL.md",
-      "computedHash": "96fb89cdb4364e37a31b8d15ae85bb56669acea5d9203f14ff8a358c43b830dc"
+      "sourceType": "github"
     },
     "security-audit": {
-      "source": "cloudflare/security-audit-skill",
       "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
-      "sourceType": "github",
+      "computedHash": "8513eb3b2c39b8d05ef4f47b32ef4d18280b93a5efb91d8df6272f7435034af5",
       "skillPath": "skills/security-audit/SKILL.md",
-      "computedHash": "8513eb3b2c39b8d05ef4f47b32ef4d18280b93a5efb91d8df6272f7435034af5"
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

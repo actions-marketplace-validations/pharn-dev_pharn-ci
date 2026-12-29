@@ -114,6 +114,25 @@ describe("createGitHubApi", () => {
     expect(await api.listTree("c".repeat(40))).toEqual({ paths: [], truncated: true });
   });
 
+  it("names the symbolic links and submodules of a tree by their modes", async () => {
+    const { opts, octokit } = options("t0ken");
+    const tree = [
+      { path: ".claude", type: "tree", mode: "040000" },
+      { path: "AGENTS.md", type: "blob", mode: "100644" },
+      { path: "CLAUDE.md", type: "blob", mode: "120000" },
+      { path: "shared/skills", type: "commit", mode: "160000" },
+    ];
+    octokit.rest.git.getTree.mockResolvedValueOnce({ data: { truncated: false, tree } });
+    expect(await createGitHubApi(opts).listTree("c".repeat(40))).toEqual({
+      paths: ["AGENTS.md", "CLAUDE.md"],
+      truncated: false,
+      links: new Map([
+        ["CLAUDE.md", "symlink"],
+        ["shared/skills", "submodule"],
+      ]),
+    });
+  });
+
   it("reads a pull request's author and labels for the accept label", async () => {
     const { opts, octokit } = options("tok");
     const author = { login: "Author-1", type: "User" };
@@ -121,6 +140,29 @@ describe("createGitHubApi", () => {
     octokit.rest.pulls.get.mockResolvedValueOnce({ data: { user: author, labels } } as never);
     await expect(createGitHubApi(opts).getPullRequestSignoff(42)).resolves.toEqual({ author, labels });
     expect(octokit.rest.pulls.get).toHaveBeenCalledWith({ ...REPO, pull_number: 42 });
+  });
+
+  it("reads the description for the task contract without keeping it, so the accept label sees the labels of its own time", async () => {
+    const { opts, octokit } = options("tok");
+    const author = { login: "Author-1", type: "User" };
+    const before = { user: author, labels: [{ name: "pharn/accepted" }], body: "text" };
+    octokit.rest.pulls.get.mockResolvedValueOnce({ data: before } as never);
+    // A reviewer took the label off while the contract was asked for.
+    octokit.rest.pulls.get.mockResolvedValueOnce({ data: { ...before, labels: [] } } as never);
+    const api = createGitHubApi(opts);
+    await expect(api.getPullRequestBody?.(42)).resolves.toBe("text");
+    await expect(api.getPullRequestSignoff(42)).resolves.toEqual({ author, labels: [] });
+    expect(octokit.rest.pulls.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the description from the GET a pr-number run has already made", async () => {
+    const { opts, octokit } = options("tok");
+    const data = { base: { sha: "b" }, head: { sha: "h" }, user: null, labels: [], body: "text" };
+    octokit.rest.pulls.get.mockResolvedValueOnce({ data } as never);
+    const api = createGitHubApi(opts);
+    await api.getPullRequest(42);
+    await expect(api.getPullRequestBody?.(42)).resolves.toBe("text");
+    expect(octokit.rest.pulls.get).toHaveBeenCalledTimes(1);
   });
 
   it("lists one page of 100 issue events and reads whether a next page exists from the link header", async () => {

@@ -1,3 +1,4 @@
+import { sourceLanguage } from "../sourceLanguage.js";
 import type { TestBlock } from "../testIndex/types.js";
 import { byCodeUnit } from "../text.js";
 import {
@@ -9,7 +10,15 @@ import {
   tokenSetMemo,
 } from "./bodyTokens.js";
 import { fullNameWords } from "./nameWords.js";
-import { eachReplacements, holdsBody, renameInPlace } from "./sameGroupRules.js";
+import {
+  answersWithEnoughRows,
+  declarationsIn,
+  eachReplacements,
+  holdsBody,
+  renameInPlace,
+  renamesWithNewExpected,
+} from "./sameGroupRules.js";
+import { stemRenameOf, stemRenames } from "./stemRename.js";
 import { fullTestName } from "./testName.js";
 import type { TouchedTests } from "./testPairs.js";
 import { assertionChains, holdsEveryChain } from "./testSubjects.js";
@@ -57,7 +66,10 @@ export interface MovedFiles {
 export interface TestMatch {
   /** Candidates no rule cleared, in base-path then base-line order. */
   unmatched: MatchCandidate[];
-  /** The name pairs, the same-file body pairs and the renames in place. A cross-file match is listed in `moved`, not here. */
+  /**
+   * The name pairs, the same-file body pairs, the renames in place, the renamed stems and the renames with new expected
+   * values. A cross-file match is listed in `moved`, not here.
+   */
   pairs: MatchedPair[];
   /** The cross-file matches: a base test and the new-at-head test of another file that cleared it. */
   moved: MatchedPair[];
@@ -217,13 +229,15 @@ interface PoolEntry extends Listed {
  * is free and holds it (`holdsBody`), else the first of the not-yet-paired ones, in head order, with a body-token
  * Jaccard of at least 4/5, the walk offering at most 256 entries. An entry this deleted file already took counts against
  * the 256 and is not offered (a file that fails gives its entries back, so they cannot be skipped for good). The new
- * tests are every test with an assertion of an added file and of a compared file whose full name is not at base. The
- * pool and its used flags are the rule's own: it never reads what the other rules paired.
+ * tests are every test with an assertion of an added file and of a compared file whose full name is not at base, but for
+ * those in `answered`: a new test that already stands for a test of a kept file stands for no second one here
+ * (CORE-1607). The pool's used flags are the rule's own.
  */
 function matchDeletedFiles(
   touched: Pick<TouchedTests, "pairs" | "added">,
   deleted: DeletedTestFiles,
   tokensOf: (block: TestBlock) => ReadonlySet<string>,
+  answered: ReadonlySet<TestBlock>,
 ): MovedFiles {
   const result: MovedFiles = {
     moved: new Set(),
@@ -235,13 +249,15 @@ function matchDeletedFiles(
   const pool: PoolEntry[] = [];
   for (const file of touched.added) {
     for (const block of file.head) {
-      if (block.assertionCount >= 1) pool.push({ fileIndex: 0, path: file.headPath, block, used: false });
+      if (block.assertionCount >= 1 && !answered.has(block)) {
+        pool.push({ fileIndex: 0, path: file.headPath, block, used: false });
+      }
     }
   }
   for (const file of touched.pairs) {
     const known = new Set(file.base.map(fullTestName));
     for (const block of file.head) {
-      if (block.assertionCount >= 1 && !known.has(fullTestName(block))) {
+      if (block.assertionCount >= 1 && !known.has(fullTestName(block)) && !answered.has(block)) {
         pool.push({ fileIndex: 0, path: file.headPath, block, used: false });
       }
     }
@@ -317,7 +333,14 @@ function matchDeletedFiles(
  *    Jaccard is at least 1/2 and the new body holds at least 3/4 of the old body's distinct tokens.
  * 3. R2, `.each` replacement, per file and group: a candidate with an assertion is cleared by the first of the first
  *    256 not-yet-paired new-at-head `.each` tests that shares a subject with it and holds every assertion chain it
- *    held. That is listed in `replaced`, not `pairs`; the `.each` test counts as used from then on.
+ *    held. That is listed in `replaced`, not `pairs`; the `.each` test counts as used from then on. In a `.py` file a
+ *    parametrized test keeps its answers only when its literal tables have at least as many counted rows (`tableRows`)
+ *    as the candidates it answers; otherwise none of them is cleared here (`answersWithEnoughRows`).
+ * 3b. R4, the renamed stem, per file the diff renames with its test stem (`stemRenameOf`): a candidate whose full name,
+ *    with the old stem replaced by the new one as a whole word in its names, is the full name of an unused new-at-head
+ *    test of its file, is a pair with the first of the first 256 of them whose body has a token Jaccard of at least 1/2,
+ *    holds at least 3/4 of the old body's distinct tokens and holds every assertion chain the old one held
+ *    (`stemRenames`). A file that keeps its path or its stem is not read by this rule.
  * 4. Phase 2, over what is left, each candidate takes the first unused new-at-head test of another touched file (head
  *    path, then line) with the same body hash, or with the same leaf name and a body that holds it: the first of the
  *    first 256 entries of that leaf's list with a body-token Jaccard of at least 4/5, or a body that holds at least 4/5
@@ -327,8 +350,12 @@ function matchDeletedFiles(
  *    body-token Jaccard of at least 4/5; else the first whose full-name words have a Jaccard of at least 1/2, whose
  *    body holds at least 4/5 of the candidate's distinct body tokens and every assertion chain the candidate held.
  *    That also only clears the candidate (`moved`).
- * 6. The moved-file rule, with the indexed tests of the deleted files, on its own pool of new tests with an assertion:
- *    see `matchDeletedFiles`. Its result is `movedFiles`; it never changes the other lists.
+ * 6. The moved-file rule, with the indexed tests of the deleted files, on a pool of the new tests with an assertion that
+ *    no rule above used: see `matchDeletedFiles`. Its result is `movedFiles`; of the other rules only R5 reads it.
+ * 7. R5, renamed with new expected values, over what is left of each JS/TS file, per group: a candidate and an unused
+ *    new-at-head test are a pair when the new body starts with the whole old body, the literals of its expected values
+ *    aside, and nothing else fits either of them (`renamesWithNewExpected`). A new test the moved-file rule took is not
+ *    offered. It runs last, so it changes no answer an earlier rule gave: `unmatched` can only shrink.
  *
  * Every rule needs the test's code to survive: a name alone (the part a change controls most easily) never clears or
  * softens a candidate here.
@@ -340,6 +367,8 @@ export function matchTests(touched: Pick<TouchedTests, "pairs" | "added">, delet
   const replaced: MatchedPair[] = [];
   const fresh: NewHead[] = [];
   const left: Candidate[] = [];
+  /** The new-at-head tests of each compared file, by its index: what R5 looks through. */
+  const newByFile = new Map<number, { file: (typeof files)[number]; entries: NewHead[] }>();
   const tokensOf = tokenSetMemo();
 
   const files = [...touched.pairs].sort(
@@ -388,6 +417,7 @@ export function matchTests(touched: Pick<TouchedTests, "pairs" | "added">, delet
       used: false,
     }));
     for (const entry of entries) fresh.push(entry);
+    newByFile.set(index, { file, entries });
 
     // Phase 1: the first unused new test of the same file, in head order, with the same body or a similar one.
     const byHash = new Map<string, number[]>();
@@ -438,10 +468,12 @@ export function matchTests(touched: Pick<TouchedTests, "pairs" | "added">, delet
     const afterRename = fileLeft.filter((candidate) => !renamed.has(candidate.block));
     const cleared = new Set<TestBlock>();
     const clearing: NewHead[] = [];
-    for (const answer of eachReplacements(
+    // A Python parametrized test clears only as many candidates as its literal tables have counted rows (CORE-413).
+    const eachAnswers = eachReplacements(
       afterRename.map((candidate) => candidate.block),
       entries,
-    )) {
+    );
+    for (const answer of sourceLanguage(file.headPath) === "py" ? answersWithEnoughRows(eachAnswers) : eachAnswers) {
       cleared.add(answer.candidate);
       clearing.push(answer.fresh);
       replaced.push({
@@ -452,7 +484,28 @@ export function matchTests(touched: Pick<TouchedTests, "pairs" | "added">, delet
       });
     }
     for (const entry of clearing) entry.used = true;
-    for (const candidate of afterRename) if (!cleared.has(candidate.block)) left.push(candidate);
+    const afterEach = afterRename.filter((candidate) => !cleared.has(candidate.block));
+    // R4: in a file the diff renames, a test whose names carry the old stem, kept under the new stem.
+    const stem = stemRenameOf(file.basePath, file.headPath);
+    const stemmed = new Set<TestBlock>();
+    if (stem !== null) {
+      for (const answer of stemRenames(
+        afterEach.map((candidate) => candidate.block),
+        entries,
+        stem,
+        tokensOf,
+      )) {
+        answer.fresh.used = true;
+        stemmed.add(answer.candidate);
+        pairs.push({
+          basePath: file.basePath,
+          headPath: file.headPath,
+          base: answer.candidate,
+          head: answer.fresh.block,
+        });
+      }
+    }
+    for (const candidate of afterEach) if (!stemmed.has(candidate.block)) left.push(candidate);
   }
   for (const file of [...touched.added].sort((a, b) => byCodeUnit(a.headPath, b.headPath))) {
     const index = fileIndex++;
@@ -551,16 +604,47 @@ export function matchTests(touched: Pick<TouchedTests, "pairs" | "added">, delet
     }
   }
 
-  // The deleted test files whose tests moved: a separate pool, so the rules above never see it.
+  // The deleted test files whose tests moved: a pool of its own, without the new tests the rules above already used.
   const movedFiles: MovedFiles =
     deleted === undefined
       ? { moved: new Set(), compared: new Set(), pairs: [] }
-      : matchDeletedFiles(touched, deleted, tokensOf);
+      : matchDeletedFiles(
+          touched,
+          deleted,
+          tokensOf,
+          new Set(fresh.filter((entry) => entry.used).map((entry) => entry.block)),
+        );
+
+  // R5: a JS/TS test renamed with new expected values, over what is left. A new test that stands for a test of a deleted
+  // file is not offered: under its old name it would not be in that pool, so the rename would clear two tests with one.
+  const answered = new Set<TestBlock>();
+  const taken = new Set(movedFiles.pairs.map((pair) => pair.head));
+  const leftByFile = new Map<number, Candidate[]>();
+  for (const candidate of afterSimilarity) push(leftByFile, candidate.fileIndex, candidate);
+  for (const [index, candidates] of leftByFile) {
+    const compared = newByFile.get(index);
+    if (compared === undefined || sourceLanguage(compared.file.headPath) === "py") continue;
+    const { file, entries } = compared;
+    for (const answer of renamesWithNewExpected(
+      candidates.map((candidate) => candidate.block),
+      entries.filter((entry) => !taken.has(entry.block)),
+      tokensOf,
+      { base: declarationsIn(file.baseGroups ?? []), head: declarationsIn(file.headGroups ?? []) },
+    )) {
+      answer.fresh.used = true;
+      answered.add(answer.candidate);
+      pairs.push({
+        basePath: (candidates[0] as Candidate).path,
+        headPath: file.headPath,
+        base: answer.candidate,
+        head: answer.fresh.block,
+      });
+    }
+  }
 
   // No rule clears a test by its name alone: what is left is reported, whatever new tests its group gained.
-  const unmatched: MatchCandidate[] = afterSimilarity.map((candidate) => ({
-    path: candidate.path,
-    block: candidate.block,
-  }));
+  const unmatched: MatchCandidate[] = afterSimilarity
+    .filter((candidate) => !answered.has(candidate.block))
+    .map((candidate) => ({ path: candidate.path, block: candidate.block }));
   return { unmatched, pairs, moved, replaced, movedFiles };
 }

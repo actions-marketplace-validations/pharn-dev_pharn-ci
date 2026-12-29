@@ -1,6 +1,6 @@
-<img src="https://raw.githubusercontent.com/pharn-dev/pharn-ci/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">
+<img src="https://raw.githubusercontent.com/pharn-dev/pharn-guard/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">
 
-## 🛡️ pharn-ci · ⚠️ Warn
+## 🛡️ Pharn Guard · ⚠️ Warn
 
 > [!WARNING]
 > **Warn** · Diff coverage was not computed; no agent setup files found.
@@ -19,7 +19,7 @@ No test-integrity findings (mode: warn).
 
 ### 📜 Policy
 
-Org policy v3
+Policy file — the pull request can edit this file, so it can only tighten the check
 
 - ⚠️ **P07** — 1 agent instruction file was not compared (binary, too large, past the read caps or an unsafe path)
   - Hint: A maintainer should make the agent instruction files in one directory agree on one package manager and test runner, or move a file into the package it describes.
@@ -45,4 +45,4 @@ Missing: an agent instructions file, typically `AGENTS.md` or `CLAUDE.md` at the
 
 ---
 
-<sub>pharn-ci 0.4.0 · report schema v2</sub>
+<sub>pharn-guard 0.4.0 · report schema v2</sub>

@@ -4,8 +4,10 @@ import {
   MAX_PYTHON_DETAIL_CHARS,
   PYTHON_INDEX_MAX_STDOUT_BYTES,
   type PythonIndexUnavailable,
+  type PythonSourceIndexResult,
   type PythonSpawnResult,
 } from "./pythonTypes.js";
+import type { SelfComparisonRecord } from "./selfComparison.js";
 import type { TestIndexResult } from "./types.js";
 
 /** Control characters become spaces, runs of whitespace collapse, the ends are trimmed, and the text is cut to 300. */
@@ -42,7 +44,7 @@ function lastLine(stderr: string): string {
   return "";
 }
 
-const TOO_OLD_LINE = /^pharn-ci-python-too-old (\S+)$/;
+const TOO_OLD_LINE = /^pharn-guard-python-too-old (\S+)$/;
 
 /**
  * Classifies what one interpreter run gave. The first match wins: output too large, timeout, an interpreter that
@@ -53,12 +55,15 @@ export function pythonRunOutcome(
   result: PythonSpawnResult,
   count: number,
   command: string,
+  sources = 0,
 ):
   | {
       available: true;
       results: TestIndexResult[];
       imports: (string[] | undefined)[];
       aliases: ([local: string, target: string][] | undefined)[];
+      selfComparisons: (SelfComparisonRecord[] | undefined)[];
+      sources?: PythonSourceIndexResult[];
     }
   | PythonIndexUnavailable {
   if (
@@ -82,6 +87,6 @@ export function pythonRunOutcome(
   if (result.exitCode !== 0) {
     return unavailable("python-failed", `${command} exited with code ${result.exitCode}: ${lastLine(result.stderr)}`);
   }
-  const mapped = pythonIndexFromRaw(result.stdout, count);
+  const mapped = pythonIndexFromRaw(result.stdout, count, sources);
   return mapped.available ? mapped : unavailable(mapped.reason, mapped.detail);
 }

@@ -107,6 +107,17 @@ const CASES: ReadonlyArray<{
     source: (diff) => modified(diff, "lib/price.ts"),
   },
   {
+    // CORE-1615: `./X.js` names X.tsx too when there is no X.ts; before, this mock resolved to nothing.
+    name: "warn-js-names-tsx",
+    title: 'a modified src/Page.test.tsx adding vi.mock("./Cart.js") with src/Cart.tsx modified',
+    test: "src/Page.test.tsx",
+    testAdded: false,
+    callee: "vi.mock",
+    specifier: "./Cart.js",
+    target: "src/Cart.tsx",
+    source: (diff) => modified(diff, "src/Cart.tsx"),
+  },
+  {
     name: "warn-index-file",
     title: 'a modified src/cart.test.ts adding vi.mock("./store") with src/store/index.ts added',
     test: "src/cart.test.ts",
@@ -115,6 +126,18 @@ const CASES: ReadonlyArray<{
     specifier: "./store",
     target: "src/store/index.ts",
     source: (diff) => added(diff, "src/store/index.ts"),
+  },
+  {
+    // CORE-470: TI12 shares resolveRelativeModule with the tests-exercise check, so a bare `..` (the parent directory,
+    // only its index) now names src/store/index.ts; before, `.` and `..` resolved to nothing and gave no TI12.
+    name: "warn-dot-dot-specifier",
+    title: 'a modified src/store/__tests__/store.test.ts adding vi.mock("..") with src/store/index.ts modified',
+    test: "src/store/__tests__/store.test.ts",
+    testAdded: false,
+    callee: "vi.mock",
+    specifier: "..",
+    target: "src/store/index.ts",
+    source: (diff) => modified(diff, "src/store/index.ts"),
   },
   {
     name: "warn-added-test-file",

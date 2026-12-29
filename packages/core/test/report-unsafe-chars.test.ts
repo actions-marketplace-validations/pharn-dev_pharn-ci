@@ -269,7 +269,6 @@ function policyReport(rule: string, sources: TextCheckInput["policySettingsSourc
     repoFiles: ["AGENTS.md", "src/a.ts", SETTINGS],
     policy: {
       source: "file",
-      version: null,
       path: "policy/org.json",
       document: { version: 1, setup: { required_permissions_deny: [rule] } },
     },
@@ -279,7 +278,7 @@ function policyReport(rule: string, sources: TextCheckInput["policySettingsSourc
   return report;
 }
 
-/** check() under an app policy with two instruction files in `dir` that name different package managers. */
+/** check() under a policy file with two instruction files in `dir` that name different package managers. */
 function p07Report(dir: string) {
   const report = check({
     version: "0.1.0",
@@ -288,7 +287,7 @@ function p07Report(dir: string) {
     repoRoot: REPO_ROOT,
     threshold: null,
     repoFiles: ["AGENTS.md", `${dir}/AGENTS.md`, `${dir}/CLAUDE.md`, "src/a.ts"],
-    policy: { source: "app", version: 3, fetchedAt: "2026-10-26T12:00:00.000Z", document: { version: 1 } },
+    policy: { source: "file", path: "policy/org.json", document: { version: 1 } },
     agentInstructionSources: {
       files: [
         { path: `${dir}/AGENTS.md`, text: "# Agents\n\nRun `pnpm install`, then `pnpm test`.\n" },
@@ -338,7 +337,7 @@ describe("the other message and detail sites drop them too", () => {
         "COVERAGE_FORMAT_UNSUPPORTED",
         (path) => ({ text: "not a coverage report\n", format: "auto", file: path }),
         (path) =>
-          `Coverage file ${path} is not in a recognized coverage format; pharn-ci reads lcov and Cobertura XML.`,
+          `Coverage file ${path} is not in a recognized coverage format; Pharn Guard reads lcov and Cobertura XML.`,
       ],
     ];
     for (const [code, coverage, text] of cases) {

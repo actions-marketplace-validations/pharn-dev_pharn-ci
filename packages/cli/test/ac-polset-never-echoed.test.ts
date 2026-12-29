@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, describe, expect, it } from "vitest";
 import type { PolicyDocument } from "../../core/src/policy/types.js";
 import { expectValidReport } from "../../core/test/schema.js";
@@ -100,7 +100,7 @@ afterAll(() => {
 /** A repository whose base commit holds the agent settings, the MCP file and the policy, and a feature commit. */
 function repo(): string {
   // realpath: on macOS tmpdir() is behind a symlink, while git and coverage tools report physical paths.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-polset-echo-")));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-polset-echo-")));
   dirs.push(dir);
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   const put = (path: string, text: string) => {
@@ -145,7 +145,7 @@ async function runCli(dir: string, format: string[]) {
 describe("policy mode never echoes file text", () => {
   it("AC-19: no marker word of the settings, MCP or hook text reaches the report JSON, the comment or the CLI output, while the policy's own pattern text does", async () => {
     const core = {
-      ...(await import("@pharn-ci/core")),
+      ...(await import("@pharn-guard/core")),
       check: (await import("../../core/test/text-coverage.js")).check,
     };
     const report = core.check({
@@ -155,7 +155,7 @@ describe("policy mode never echoes file text", () => {
       repoRoot: GOLDEN_ROOT,
       threshold: 80,
       repoFiles: [...read("fixtures/golden/files.txt").trim().split("\n"), ".claude/settings.json", ".mcp.json"],
-      policy: { source: "file", version: null, path: "policy/org.json", document: POLICY },
+      policy: { source: "file", path: "policy/org.json", document: POLICY },
       policySettingsSources: {
         files: [
           { path: ".claude/settings.json", text: SETTINGS },

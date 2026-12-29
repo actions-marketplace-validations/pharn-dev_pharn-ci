@@ -2,6 +2,8 @@ export type AgentSetupKind =
   | "claude-md"
   | "claude-local-md"
   | "agents-md"
+  | "agents-override-md"
+  | "agents-skill"
   | "gemini-md"
   | "claude-settings"
   | "claude-settings-local"
@@ -17,6 +19,9 @@ export type AgentSetupKind =
   | "copilot-prompts"
   | "vscode-mcp"
   | "codex-config"
+  | "codex-hooks"
+  | "codex-agent"
+  | "codex-rule"
   | "windsurf-rules"
   | "cline-rules"
   | "mcp-config"
@@ -91,6 +96,9 @@ function isRooModeFile(path: string): boolean {
   return path.startsWith(prefix) && path.length > prefix.length && !path.includes("/");
 }
 
+/** Codex's hook file, at the root or in any directory below it. */
+const CODEX_HOOKS = ".codex/hooks.json";
+
 const INSTRUCTIONS_DIR = ".github/instructions/";
 const INSTRUCTIONS_SUFFIX = ".instructions.md";
 
@@ -100,7 +108,7 @@ function hasNodeModulesSegment(path: string): boolean {
 }
 
 /** True for a placeholder file name: a dot-file (`.gitkeep`, `.DS_Store`), or a README with or without an extension. */
-function isPlaceholderName(name: string): boolean {
+export function isPlaceholderName(name: string): boolean {
   if (name.startsWith(".")) return true;
   const lower = name.toLowerCase();
   return lower === "readme" || lower.startsWith("readme.");
@@ -113,13 +121,27 @@ function isPlaceholderName(name: string): boolean {
  */
 export const SETUP_RULES: readonly SetupRule[] = [
   // Directory and full-path rules that also apply in nested directories (the .claude/ kinds, claude-rule
-  // among them, and cursor-rules). The settings and MCP files are not here: they count at the repo root only.
+  // among them, cursor-rules, and Codex's .agents/skills/, .codex/agents/, .codex/rules/ and .codex/hooks.json, which
+  // Codex loads from every trusted `.codex` folder between the project root and the working directory). The settings
+  // and MCP files are not here: they count at the repo root only.
   { kind: "claude-skill", matches: (p) => underNested(p, ".claude/skills/"), directory: true },
   { kind: "claude-hook", matches: (p) => underNested(p, ".claude/hooks/"), directory: true },
   { kind: "claude-agent", matches: (p) => underNested(p, ".claude/agents/"), directory: true },
   { kind: "claude-command", matches: (p) => underNested(p, ".claude/commands/"), directory: true },
   { kind: "claude-rule", matches: (p) => underNested(p, ".claude/rules/"), directory: true },
   { kind: "cursor-rules", matches: (p) => underNested(p, ".cursor/rules/"), directory: true },
+  { kind: "agents-skill", matches: (p) => underNested(p, ".agents/skills/"), directory: true },
+  {
+    kind: "codex-agent",
+    matches: (p) => underNested(p, ".codex/agents/") && baseName(p).endsWith(".toml"),
+    directory: true,
+  },
+  {
+    kind: "codex-rule",
+    matches: (p) => underNested(p, ".codex/rules/") && baseName(p).endsWith(".rules"),
+    directory: true,
+  },
+  { kind: "codex-hooks", matches: (p) => p === CODEX_HOOKS || p.endsWith(`/${CODEX_HOOKS}`) },
   // Directory and full-path rules for the repo root only (including the claude-settings, claude-settings-local,
   // mcp-config, aider, continue, roo, amazonq, junie, zed, augment, kiro, opencode and gemini-settings kinds).
   { kind: "claude-settings", matches: (p) => p === ".claude/settings.json" },
@@ -164,6 +186,7 @@ export const SETUP_RULES: readonly SetupRule[] = [
   { kind: "claude-md", matches: (p) => baseName(p) === "CLAUDE.md" },
   { kind: "claude-local-md", matches: (p) => baseName(p) === "CLAUDE.local.md" },
   { kind: "agents-md", matches: (p) => baseName(p) === "AGENTS.md" },
+  { kind: "agents-override-md", matches: (p) => baseName(p) === "AGENTS.override.md" },
   { kind: "gemini-md", matches: (p) => baseName(p) === "GEMINI.md" },
   { kind: "goosehints", matches: (p) => baseName(p) === ".goosehints" },
 ];

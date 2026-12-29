@@ -20,7 +20,6 @@ const HEAD = load("head.json");
 
 const file = (document: PolicyDocument): ResolvedPolicy => ({
   source: "file",
-  version: null,
   path: ".pharn/policy.json",
   document,
 });
@@ -66,12 +65,12 @@ describe("uniteFilePolicy over the key table", () => {
     });
   });
 
-  it("switches quarantine off when either copy does, and takes the strictest rules and the head's `required`", () => {
-    expect(document.flaky).toEqual({ quarantine: false });
+  it("keeps the head's `flaky` key, which has no effect, and takes the strictest rules and the head's `required`", () => {
+    expect(document.flaky).toEqual(HEAD.flaky);
     expect(document.policy).toEqual({ required: false, rules: { P02: "block", P05: "block" } });
   });
 
-  it("unites agents: lists are unions, the mode strictest, the caps the smaller, human approval true", () => {
+  it("unites agents: lists are unions but for the exemptions, severities strictest, the caps the smaller", () => {
     expect(document.agents).toEqual({
       labels: ["other", "bot"],
       extra_logins: ["helper[bot]"],
@@ -80,6 +79,9 @@ describe("uniteFilePolicy over the key table", () => {
       require_human_approval: true,
       max_files: 20,
       max_changed_lines: 400,
+      task_contract: "block",
+      // Only what both copies name: the head's own `src/**` does not count, and the entry it dropped is gone at once.
+      task_contract_exempt: ["docs/**"],
     });
   });
 
@@ -110,11 +112,12 @@ describe("uniteFilePolicy over the key table", () => {
       "agents.protected_paths",
       "agents.protected_paths_mode",
       "agents.require_human_approval",
+      "agents.task_contract",
+      "agents.task_contract_exempt",
       "coverage.threshold",
       "dependencies.lookup",
       "dependencies.min_age_days",
       "dependencies.min_weekly_downloads",
-      "flaky.quarantine",
       "injection.phrases",
       "injection.signals.PI02",
       "injection.signals.PI03",
@@ -200,6 +203,36 @@ describe("uniteFilePolicy, the single rules", () => {
     const result = unite({ version: 1 }, { version: 1, agents: { require_human_approval: true } });
     expect(result.document.agents).toEqual({ require_human_approval: true });
     expect(result.ignored).toEqual(["agents.require_human_approval"]);
+  });
+
+  it("takes the stricter task_contract and records a head value that is lower or deleted, whatever the default", () => {
+    const base: PolicyDocument = { version: 1, agents: { task_contract: "warn" } };
+    for (const agents of [undefined, {}, { task_contract: "off" }, { task_contract: "info" }] as const) {
+      const result = unite({ version: 1, ...(agents === undefined ? {} : { agents }) }, base);
+      expect(result.document.agents?.task_contract).toBe("warn");
+      expect(result.ignored).toEqual(["agents.task_contract"]);
+    }
+    const stricter = unite({ version: 1, agents: { task_contract: "block" } }, base);
+    expect(stricter.document.agents).toEqual({ task_contract: "block" });
+    expect(stricter.ignored).toEqual([]);
+  });
+
+  it("applies only the exemptions both copies name: an added one is recorded, a removed one counts at once", () => {
+    const exempt = (task_contract_exempt?: string[]): PolicyDocument =>
+      task_contract_exempt === undefined ? { version: 1 } : { version: 1, agents: { task_contract_exempt } };
+    const list = (head: PolicyDocument, base: PolicyDocument) => {
+      const result = unite(head, base);
+      return [result.document.agents?.task_contract_exempt, result.ignored];
+    };
+    const named = ["agents.task_contract_exempt"];
+    expect(list(exempt(["docs/**", "**"]), exempt(["docs/**"]))).toEqual([["docs/**"], named]);
+    // A copy without the list names nothing, on either side.
+    expect(list(exempt(["docs/**"]), exempt())).toEqual([[], named]);
+    expect(list(exempt(), exempt(["docs/**"]))).toEqual([[], []]);
+    expect(list(exempt(["docs/**"]), exempt(["docs/**", "a.md"]))).toEqual([["docs/**"], []]);
+    // Compared as written: a glob that matches less is still another entry.
+    expect(list(exempt(["docs/a/**"]), exempt(["docs/**"]))).toEqual([[], named]);
+    expect(list(exempt(), exempt())).toEqual([undefined, []]);
   });
 
   it("records a deleted protected_paths_mode only when the base sets block, and keeps the strictest", () => {
@@ -306,9 +339,7 @@ describe("uniteFilePolicy, the single rules", () => {
       expect(result.policy).toBe(policy);
       expect(result.ignored).toEqual([]);
     }
-    const app: ResolvedPolicy = { source: "app", version: 3, document: HEAD };
-    expect(uniteFilePolicy(app, documentBase(BASE))).toEqual({ policy: app, ignored: [] });
-    const none: ResolvedPolicy = { source: "none", version: null, document: null };
+    const none: ResolvedPolicy = { source: "none", document: null };
     expect(uniteFilePolicy(none, documentBase(BASE))).toEqual({ policy: none, ignored: [] });
   });
 });

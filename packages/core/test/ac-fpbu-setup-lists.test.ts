@@ -69,16 +69,16 @@ function ignoredNames(report: Report): string[] {
 
 describe("a file: policy's head copy cannot drop the setup lists its merge-base copy set", { timeout: 60_000 }, () => {
   it("AC-7: the base's forbidden permission, required deny rule, forbidden MCP server and required hook give P02, P03, P05 and P06; a server the head adds to the allowlist still gets P04 and setup.allowed_mcp_servers is recorded looser", async () => {
-    const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+    const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
     const applyPolicy: Uniting = core.applyPolicy;
     const base: PolicyFileBase = { kind: "document", document: BASE_DOCUMENT };
-    const policy: ResolvedPolicy = { source: "file", version: null, path: "policy/org.json", document: HEAD_DOCUMENT };
+    const policy: ResolvedPolicy = { source: "file", path: "policy/org.json", document: HEAD_DOCUMENT };
     const raw: RawInputs = { coverageFile: "coverage/lcov.info" };
     const resolved = core.resolveInputs({}, raw, TEXT);
     expect(resolved.ok).toBe(true);
     // Narrows the type only: the expect above has already failed the test when resolveInputs did not succeed.
     if (!resolved.ok) throw new Error("resolveInputs failed");
-    const application = applyPolicy({ config: {}, raw, resolved: resolved.inputs }, policy, base);
+    const application = applyPolicy({ resolved: resolved.inputs }, policy, base);
     expect(application.policy, "applyPolicy returns the policy the run uses").toBeDefined();
     expect(application.ignored).toContainEqual(
       expect.objectContaining({ setting: "setup.allowed_mcp_servers", reason: "looser" }),

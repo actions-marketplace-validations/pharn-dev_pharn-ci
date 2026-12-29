@@ -5,7 +5,7 @@ import {
   type PolicyFileBase,
   parsePolicyJson,
   type ResolvedPolicy,
-} from "@pharn-ci/core";
+} from "@pharn-guard/core";
 import { batchCheck, batchRead, type GitBatchDeps } from "./gitBlobs.js";
 
 /** The largest policy file read, in bytes, judged by its size on disk before it is read. */
@@ -108,7 +108,7 @@ export async function readPolicyFile(
       .map((error) => `${error.path === "" ? "(document)" : error.path}: ${error.message}`);
     throw fail(`is not a valid policy document:\n${lines.join("\n")}`);
   }
-  return { source: "file", version: null, path: segments.join("/"), document: parsed.policy };
+  return { source: "file", path: segments.join("/"), document: parsed.policy };
 }
 
 /**

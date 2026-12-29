@@ -42,10 +42,10 @@ export function foldCoverageBar(markdown: string): string {
   return lines.join("\n");
 }
 
-/** The logo line's raw URL before CORE-124 (it followed `main`) and after (pinned to a commit). */
-const LOGO_URL_MAIN = "https://raw.githubusercontent.com/pharn-dev/pharn-ci/main/docs/assets/pharn-logo.svg";
+/** The logo line's raw URL before CORE-124 (it followed `main`) and after (pinned to a commit), under the repository's current name. */
+const LOGO_URL_MAIN = "https://raw.githubusercontent.com/pharn-dev/pharn-guard/main/docs/assets/pharn-logo.svg";
 const LOGO_URL_PINNED =
-  "https://raw.githubusercontent.com/pharn-dev/pharn-ci/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg";
+  "https://raw.githubusercontent.com/pharn-dev/pharn-guard/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg";
 
 /**
  * Fold the CORE-124 logo pin back out: the pinned logo URL becomes the `main` URL it was. Throws unless the markdown
@@ -82,4 +82,33 @@ export function foldIntegrityColumn(markdown: string): string {
     [cells[0], cells[1], cells[3]].join(" | "),
   );
   return lines.join("\n");
+}
+
+/**
+ * Fold the product renames (CORE-788 `pharn-ci` → `pharn-gate`, then CORE-1222 → `pharn-guard`, "Pharn Guard" in prose)
+ * back out of a golden markdown render so hashes pinned before them still verify every other byte. Throws unless the
+ * new name appears and neither earlier name does.
+ */
+export function foldRenameToBase(markdown: string): string {
+  if (!/Pharn Guard|pharn-guard/.test(markdown)) throw new Error("foldRenameToBase: no Pharn Guard text");
+  if (markdown.includes("pharn-ci")) throw new Error("foldRenameToBase: legacy pharn-ci text is still there");
+  if (markdown.includes("pharn-gate")) throw new Error("foldRenameToBase: legacy pharn-gate text is still there");
+  return markdown.replaceAll(/Pharn Guard|pharn-guard/g, "pharn-ci");
+}
+
+/**
+ * Fold the renames back out of a report object's `tool.name` (CORE-788 `"pharn-ci"` → `"pharn-gate"`, then CORE-1223
+ * → `"pharn-guard"`) to `"pharn-ci"`, asserting the report actually emits `"pharn-guard"`. Nothing else in the report
+ * is touched.
+ */
+export function foldToolNameToBase<T extends { tool?: { name?: unknown } }>(report: T): T {
+  if (report.tool?.name !== "pharn-guard") {
+    throw new Error(`foldToolNameToBase: expected tool.name "pharn-guard", got ${String(report.tool?.name)}`);
+  }
+  return { ...report, tool: { ...report.tool, name: "pharn-ci" } };
+}
+
+/** A report.json text with `tool.name` folded back to `"pharn-ci"`, written the way the goldens are written. */
+export function foldToolNameJsonToBase(text: string): string {
+  return `${JSON.stringify(foldToolNameToBase(JSON.parse(text) as { tool?: { name?: unknown } }), null, 2)}\n`;
 }

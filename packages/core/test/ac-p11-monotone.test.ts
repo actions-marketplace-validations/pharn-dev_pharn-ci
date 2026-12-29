@@ -112,7 +112,7 @@ const modification = (path: string) =>
   ].join("\n");
 const META: ReportMeta = {
   event: "pull_request",
-  repository: "pharn-dev/pharn-ci",
+  repository: "pharn-dev/pharn-guard",
   repositoryId: 123,
   prNumber: 68,
   headSha: "b".repeat(40),
@@ -137,7 +137,7 @@ function genPolicy(g: Gen): { policy: ResolvedPolicy; policyFileBase?: PolicyFil
   const document: PolicyDocument = { version: 1, agents: genAgents(g) };
   if (g.chance(0.5)) {
     return {
-      policy: { source: "app", version: 3, fetchedAt: "2026-10-26T12:00:00.000Z", document },
+      policy: { source: "file", path: "policy/org.json", document },
       editsPolicy: false,
     };
   }
@@ -149,7 +149,7 @@ function genPolicy(g: Gen): { policy: ResolvedPolicy; policyFileBase?: PolicyFil
   ];
   const base = g.pick(bases);
   return {
-    policy: { source: "file", version: null, path: POLICY_PATH, document },
+    policy: { source: "file", path: POLICY_PATH, document },
     ...(base === undefined ? {} : { policyFileBase: base }),
     editsPolicy: g.chance(0.5),
   };
@@ -158,7 +158,7 @@ function genPolicy(g: Gen): { policy: ResolvedPolicy; policyFileBase?: PolicyFil
 describe("agent PR detection with the policy lists: evidence only adds", { timeout: 120_000 }, () => {
   it("AC-12: over seeded generated facts, lists, bases and listsIncomplete, no addition turns an agent PR into a human one; listsIncomplete gives policy-lists-unreadable after the three earlier reasons and is ignored without a PR; check() with a policy and base never clears an agent flag", async () => {
     const core = {
-      ...(await import("@pharn-ci/core")),
+      ...(await import("@pharn-guard/core")),
       check: (await import("./text-coverage.js")).check,
     };
     const g = generator(SEED);

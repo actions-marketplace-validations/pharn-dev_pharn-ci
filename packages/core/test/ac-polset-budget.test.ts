@@ -32,7 +32,7 @@ async function run(forbidden: string[], allow: string[]): Promise<Report> {
     repoRoot: REPO_ROOT,
     threshold: null,
     repoFiles: ["AGENTS.md", "src/a.ts", ".claude/settings.json", ".mcp.json"],
-    policy: { source: "file", version: null, path: "policy/org.json", document },
+    policy: { source: "file", path: "policy/org.json", document },
     policySettingsSources: {
       files: [
         { path: ".claude/settings.json", text: settings },
@@ -67,7 +67,7 @@ describe("the compare budget", { timeout: 120_000 }, () => {
       {
         level: "error",
         code: "POLICY_SETTINGS_INVALID",
-        text: "P02–P06 could not fully use these agent settings files: the rule comparison (`compare-budget`). Claude Code skips an unparseable file or entry; pharn-ci never guesses what it meant, and a file it could not read counts against the policy.",
+        text: "P02–P06 could not fully use these agent settings files: the rule comparison (`compare-budget`). Claude Code skips an unparseable file or entry; Pharn Guard never guesses what it meant, and a file it could not read counts against the policy.",
       },
     ]);
     expect(over.verdict).toBe("fail");

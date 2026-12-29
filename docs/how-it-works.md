@@ -1,8 +1,8 @@
-# How pharn-ci works
+# How Pharn Guard works
 
-## What pharn-ci is
+## What Pharn Guard is
 
-pharn-ci runs in your CI on every pull request and reports:
+Pharn Guard runs in your CI on every pull request and reports:
 
 - **Diff coverage**: the share of lines **added** in the PR that your tests execute, with an
   optional threshold gate. It reads the lcov or Cobertura XML file your own test run already writes
@@ -20,6 +20,8 @@ pharn-ci runs in your CI on every pull request and reports:
 | `claude-md`                   | `CLAUDE.md`, any directory                                                                     | claude-code                                       |
 | `claude-local-md`             | `CLAUDE.local.md`, any directory                                                               | claude-code                                       |
 | `agents-md`                   | `AGENTS.md`, any directory                                                                     | amp, codex, copilot, cursor, jules, opencode, zed |
+| `agents-override-md`          | `AGENTS.override.md`, any directory                                                            | codex                                             |
+| `agents-skill`                | files under `.agents/skills/`, any directory                                                   | codex                                             |
 | `gemini-md`                   | `GEMINI.md`, any directory                                                                     | gemini                                            |
 | `claude-settings`             | `.claude/settings.json`, repo root                                                             | claude-code                                       |
 | `claude-settings-local`       | `.claude/settings.local.json`, repo root                                                       | claude-code                                       |
@@ -36,6 +38,9 @@ pharn-ci runs in your CI on every pull request and reports:
 | `copilot-prompts`             | files under `.github/prompts/`                                                                 | copilot                                           |
 | `vscode-mcp`                  | `.vscode/mcp.json`, repo root                                                                  | copilot, mcp                                      |
 | `codex-config`                | `.codex/config.toml`, repo root                                                                | codex                                             |
+| `codex-hooks`                 | `.codex/hooks.json`, any directory                                                             | codex                                             |
+| `codex-agent`                 | `*.toml` files under `.codex/agents/`, any directory                                           | codex                                             |
+| `codex-rule`                  | `*.rules` files under `.codex/rules/`, any directory                                           | codex                                             |
 | `windsurf-rules`              | `.windsurfrules`, files under `.windsurf/rules/`                                               | windsurf                                          |
 | `cline-rules`                 | `.clinerules` (file or directory)                                                              | cline                                             |
 | `mcp-config`                  | `.mcp.json`, repo root                                                                         | mcp                                               |
@@ -58,7 +63,7 @@ is not listed, and neither is any path with a `node_modules` directory. A listed
 
 It is **AI-agnostic**: it measures your code, tests and setup files, never which tool wrote the code.
 Claude Code, Cursor, Copilot, Codex and hand-written changes are measured the same way. The one exception is opt-in:
-under an org policy, rules P11 (protected paths), P13 (agent self-modification) and P14 (size caps) apply only to pull
+under an org policy, rules P11 (protected paths), P13 (agent self-modification), P14 (size caps) and P16 (a task contract) apply only to pull
 requests it detects as agent-written (see [Agent PRs](output.md#agent-prs)).
 
 The output is one sticky PR comment, the job summary, a pass/warn/fail verdict, and a JSON report
@@ -73,8 +78,9 @@ the cheap, mechanical questions should be answered before a person opens the PR:
 - Does the repo tell agents how to work in it at all, and where?
 - Can a script or another agent read the answer without parsing prose?
 
-pharn-ci answers those on every PR, with numbers and stable message codes rather than judgment. It
-is a floor, not a verdict on quality: it says what was measured and, just as plainly, what was not
+Pharn Guard answers those on every PR, with numbers and stable message codes rather than judgment, and with
+no model: a model's review can stand beside the check, as [advice](what-it-proves.md#a-models-review-is-advice).
+It is a floor, not a verdict on quality: it says what was measured and, just as plainly, what was not
 ([What it proves](what-it-proves.md)).
 
 ## How it works
@@ -98,11 +104,22 @@ flowchart LR
 | Report   | Core builds a Report v2 object. Every report produced in tests is validated against `schema/report.v2.json`.                                |
 | Render   | The comment, job summary and CLI text are renderings of that report, never a separate source of truth.                                     |
 
+On a `push` to the default branch the same steps run against the branch's previous head, with no PR comment:
+see [Runs on the default branch](action.md#runs-on-the-default-branch).
+
+## Agent pull requests
+
+Pharn Guard measures every change the same way. Only the org policy's agent rules ask whether an agent opened the pull
+request, and they go by what it carries: a bot author, a known agent's login or e-mail, a label or a commit trailer. An
+agent that has none of these declares itself with the label `agent` on the pull request, or with a `Pharn-Agent: <id>`
+line in a commit message. Without a declaration it is judged as a person. See
+[Declaring an agent pull request](policy.md#declaring-an-agent-pull-request).
+
 ## Example PR comment
 
-> <img src="https://raw.githubusercontent.com/pharn-dev/pharn-ci/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">
+> <img src="https://raw.githubusercontent.com/pharn-dev/pharn-guard/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">
 >
-> ## 🛡️ pharn-ci · ❌ Fail
+> ## 🛡️ Pharn Guard · ❌ Fail
 >
 > > [!CAUTION]
 > > **Fail** · Diff coverage of this change is 71.43% against a threshold of 80%; 8 agent setup files found.
@@ -161,10 +178,10 @@ flowchart LR
 >
 > ---
 >
-> <sub>pharn-ci X.Y.Z · report schema v2 · coverage format lcov</sub>
+> <sub>pharn-guard X.Y.Z · report schema v2 · coverage format lcov</sub>
 
-On PRs from forks the token cannot comment; pharn-ci then warns and uses the job summary only.
+On PRs from forks the token cannot comment; Pharn Guard then warns and uses the job summary only.
 
-Each workflow and job keeps its own comment, marked by a hidden `<!-- pharn-ci scope: <workflow>/<job> -->`
+Each workflow and job keeps its own comment, marked by a hidden `<!-- pharn-guard scope: <workflow>/<job> -->`
 line. Matrix legs of one job share that scope, and so one comment: the leg that finishes last replaces the other
 legs' findings in it. Each leg's job summary and `report.json` keep its own.

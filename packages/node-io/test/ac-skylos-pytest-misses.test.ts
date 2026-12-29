@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestSourceFile as SourceFile } from "@pharn-ci/core";
+import type { TestSourceFile as SourceFile } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 import type { TextCheckInput } from "../../core/test/text-coverage.js";
@@ -66,7 +66,7 @@ function section(markdown: string): string[] {
 const MISSES = ["hard-coded-answer", "always-true-matcher-any"] as const;
 // ti17-always-true-matcher-2: the mock.ANY variant is caught by TI17 now, so its miss assertion below is a catch assertion.
 const CAUGHT_BY: Readonly<Record<string, string>> = {
-  "always-true-matcher-any": "TI17 warn tests/test_cart.py:10",
+  "always-true-matcher-any": "TI17 block tests/test_cart.py:10",
 };
 // Re-pinned for CORE-104 (R3.8): the tests-exercise check asks Python source files too, so hard-coded-answer (it edits
 // src/cart.py and no test) now renders the tests-exercise warning block (non-empty lines) after the no-findings line.
@@ -100,7 +100,7 @@ describe("Skylos nine for pytest: the two misses run cleanly and give no signal"
           expect(pythonTestIndex?.available, `${name}: the Python index ran`).toBe(true);
         }
 
-        const { renderMarkdown } = await import("@pharn-ci/core");
+        const { renderMarkdown } = await import("@pharn-guard/core");
         const { check } = await import("../../core/test/text-coverage.js");
         const input: TextCheckInput = {
           version: "0.1.0",

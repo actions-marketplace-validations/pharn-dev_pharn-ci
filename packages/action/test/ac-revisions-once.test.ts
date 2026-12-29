@@ -22,7 +22,7 @@ function put(path: string, text: string): void {
 
 beforeAll(() => {
   // realpath: on macOS tmpdir() is behind a symlink, while git reports physical paths.
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-revisions-once-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-revisions-once-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   sh("init", "-q", "-b", "main");
   sh("config", "user.email", "test@example.com");
@@ -112,7 +112,7 @@ async function actionRun(base: string): Promise<string[][]> {
     "coverage-file": "coverage/lcov.info",
     "base-ref": base,
     policy: "file:policy/org.json",
-    upload: "never",
+
     comment: "false",
     "fail-on-verdict": "false",
   };
@@ -122,6 +122,7 @@ async function actionRun(base: string): Promise<string[][]> {
   };
   await run({
     getInput: (name) => inputs[name] ?? "",
+    notice: () => {},
     context: { eventName: "push", sha: headSha, payload: {} },
     workspace: dir,
     tempDir: join(dir, ".tmp-runner"),

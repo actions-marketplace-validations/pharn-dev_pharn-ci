@@ -5,15 +5,15 @@ import {
   isUnsafeTestSourcePath,
   modifiedTestSourcePaths,
   planTestSourceReads,
+  rootCoverageFilesBySide,
   selectTestSourcePaths,
   type TestSourceDrop,
   type TestSourceFile,
   type TestSourceObject,
   type TestSourceReadLimits,
-  type TestSourceSide,
   type TestSources,
   unavailableTestSources,
-} from "@pharn-ci/core";
+} from "@pharn-guard/core";
 import { batchCheck, batchRead, firstLine, type GitBatchDeps, StepFailed } from "./gitBlobs.js";
 import type { RunRevisions } from "./revisions.js";
 
@@ -26,11 +26,23 @@ export interface ReadTestSourcesOptions {
    * Which paths to read on each side. Default `selectTestSourcePaths` (the test and test-config files); rule P13 passes
    * `selectSelfModificationPaths`. The same caps, safety checks and decoding apply to any selection. With the default
    * selection the test files the change modifies are planned first on both sides (`modifiedTestSourcePaths`); a given
-   * selection is planned in code-unit order.
+   * selection is planned in code-unit order. Its `beside` files are read at HEAD under `besideLimits`, a plan of their own
+   * that takes nothing from the other two, and are part of the head side.
    */
-  select?: (diff: readonly DiffFile[]) => { base: string[]; head: string[] };
+  select?: (diff: readonly DiffFile[]) => { base: string[]; head: string[]; beside?: string[] };
   /** The read plan's caps. Default the test sources' (`TEST_SOURCE_LIMITS`); dependency safety passes `DEPENDENCY_SOURCE_LIMITS`. */
   limits?: TestSourceReadLimits | undefined;
+  /** The caps of the `beside` files of `select`. Default `limits`. */
+  besideLimits?: TestSourceReadLimits | undefined;
+  /**
+   * The tracked files of the run. With the default selection, and a diff that touches a root coverage.py file
+   * (`rootCoverageFilesBySide`), all of the root coverage.py files that exist on a side are read on that side, touched
+   * or not, and planned before the test files the change modifies, so the file caps reach them last. Without it, or with
+   * a given `select`, nothing is added.
+   */
+  repoFiles?: readonly string[] | undefined;
+  /** Reads the bytes of the file at a path, null for one that is not text. Default `decodeTestSourceText`. */
+  decode?: ((bytes: Uint8Array, path: string) => string | null) | undefined;
 }
 
 /**
@@ -45,21 +57,28 @@ export async function readTestSources(deps: GitBatchDeps, options: ReadTestSourc
     if ("unresolved" in revisions) return unavailableTestSources(revisions.unresolved);
     const { head: headOid, mergeBase } = revisions;
 
-    const selected = (options.select ?? selectTestSourcePaths)(options.diff);
+    const selected: { base: string[]; head: string[]; beside?: string[] } =
+      options.select === undefined
+        ? selectTestSourcePaths(options.diff, options.repoFiles)
+        : options.select(options.diff);
+    const beside = selected.beside ?? [];
     // A path with a control character or a path-resolution segment never reaches git's stdin.
+    const requestsOf = (side: number, paths: readonly string[], oid: string) =>
+      paths.filter((path) => !isUnsafeTestSourcePath(path)).map((path) => ({ side, oid, path }));
     const requests = [
-      ...selected.base.filter((path) => !isUnsafeTestSourcePath(path)).map((path) => ({ oid: mergeBase, path })),
-      ...selected.head.filter((path) => !isUnsafeTestSourcePath(path)).map((path) => ({ oid: headOid, path })),
+      ...requestsOf(0, selected.base, mergeBase),
+      ...requestsOf(1, selected.head, headOid),
+      ...requestsOf(2, beside, headOid),
     ];
     const checked = await batchCheck(deps, requests);
 
     const sides: { paths: string[]; objects: Map<string, TestSourceObject | null>; blobs: Map<string, string> }[] = [
       selected.base,
       selected.head,
+      beside,
     ].map((paths) => ({ paths, objects: new Map(), blobs: new Map() }));
-    const baseCount = selected.base.filter((path) => !isUnsafeTestSourcePath(path)).length;
     requests.forEach((request, i) => {
-      const side = sides[i < baseCount ? 0 : 1];
+      const side = sides[request.side];
       const result = checked[i] ?? null;
       side?.objects.set(request.path, result === null ? null : result.object);
       if (result !== null) side?.blobs.set(request.path, result.oid);
@@ -68,16 +87,29 @@ export async function readTestSources(deps: GitBatchDeps, options: ReadTestSourc
     // The default selection plans the test files the change modifies first on both sides, so added or deleted files
     // cannot use up the file cap ahead of them; a caller's own selection keeps its order.
     const modified = options.select === undefined ? modifiedTestSourcePaths(options.diff) : undefined;
-    const firsts = modified === undefined ? [undefined, undefined] : [new Set(modified.base), new Set(modified.head)];
-    const plans = sides.map((side, i) => planTestSourceReads(side.paths, side.objects, options.limits, firsts[i]));
+    // The root coverage.py files come before them (a tier of their own), so the caps reach a root file last.
+    const root =
+      modified === undefined || options.repoFiles === undefined
+        ? null
+        : rootCoverageFilesBySide(options.diff, options.repoFiles);
+    const firsts =
+      modified === undefined
+        ? [undefined, undefined]
+        : [
+            [new Set<string>(root?.base ?? []), new Set(modified.base)],
+            [new Set<string>(root?.head ?? []), new Set(modified.head)],
+          ];
+    const limits = [options.limits, options.limits, options.besideLimits ?? options.limits];
+    const plans = sides.map((side, i) => planTestSourceReads(side.paths, side.objects, limits[i], firsts[i]));
     const wanted = new Set<string>();
     plans.forEach((plan, i) => {
       for (const path of plan.read) wanted.add(sides[i]?.blobs.get(path) as string);
     });
     const contents = await batchRead(deps, [...wanted].sort(byCodeUnit));
 
+    const { decode } = options;
     const decoded = new Map<string, string | null>();
-    const build = (index: number): TestSourceSide => {
+    const build = (index: number): { files: TestSourceFile[]; dropped: TestSourceDrop[] } => {
       const plan = plans[index];
       const side = sides[index];
       if (plan === undefined || side === undefined)
@@ -86,15 +118,21 @@ export async function readTestSources(deps: GitBatchDeps, options: ReadTestSourc
       const dropped: TestSourceDrop[] = [...plan.dropped];
       for (const path of plan.read) {
         const oid = side.blobs.get(path) as string;
-        if (!decoded.has(oid)) decoded.set(oid, decodeTestSourceText(contents.get(oid) as Uint8Array));
-        const text = decoded.get(oid) as string | null;
+        const bytes = contents.get(oid) as Uint8Array;
+        if (decode === undefined && !decoded.has(oid)) decoded.set(oid, decodeTestSourceText(bytes));
+        const text = decode === undefined ? (decoded.get(oid) as string | null) : decode(bytes, path);
         if (text === null) dropped.push({ path, reason: "binary" });
         else files.push({ path, text });
       }
       dropped.sort((a, b) => byCodeUnit(a.path, b.path));
       return { files, dropped };
     };
-    return { base: build(0), head: build(1) };
+    const head = build(1);
+    if (beside.length === 0) return { base: build(0), head };
+    const more = build(2);
+    const byPath = (a: { path: string }, b: { path: string }) => byCodeUnit(a.path, b.path);
+    const files = [...head.files, ...more.files].sort(byPath);
+    return { base: build(0), head: { files, dropped: [...head.dropped, ...more.dropped].sort(byPath) } };
   } catch (err) {
     return unavailableTestSources(err instanceof StepFailed ? err.message : `git could not be read: ${firstLine(err)}`);
   }

@@ -16,9 +16,11 @@ export interface TestIntegritySignalDefinition {
   readonly fix: FixEntry;
   /**
    * When the comment adds the accept-label clause to the hint: on every finding and message of the id, or only on a
-   * block finding (or an error-level message), where the label counts. Absent: never.
+   * block finding (or an error-level message), where the label counts. Every id has one and none can opt out: the
+   * accept label lowers every block finding whatever its id (`acceptTestIntegrity`), so every block finding names it
+   * (CORE-414).
    */
-  readonly accept?: "always" | "block";
+  readonly accept: "always" | "block";
   /** Findings of this id can be binary findings (`isBinaryDetail`); the comment adds the binary sentence to their hint. */
   readonly binary?: true;
   /**
@@ -40,6 +42,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "restore-test",
       hint: "Restore the deleted test file, or move its tests to a test file that still runs them.",
     },
+    accept: "block",
     binary: true,
     message: {
       text: (top, paths) =>
@@ -79,6 +82,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "restore-test",
       hint: "Remove the focused-run marker (.only, fit or fdescribe) so every test in the file runs again.",
     },
+    accept: "block",
     message: {
       text: (_top, paths) =>
         `This change adds \`.only\`, \`fit\` or \`fdescribe\`, which runs only the marked tests: ${paths}. Remove the markers before merging.`,
@@ -116,6 +120,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "restore-assertion",
       hint: "Restore the expected values; if the behaviour really changed, say why in the pull request and have a reviewer confirm it.",
     },
+    accept: "block",
     message: {
       allPaths: true,
       text: (_top, paths, notListed) =>
@@ -128,6 +133,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "request-review",
       hint: "Ask a reviewer to confirm the snapshot changes are intended before merging, and keep snapshot-update flags out of the test command.",
     },
+    accept: "block",
     message: {
       text: (_top, paths) =>
         `This change regenerates or updates snapshots in bulk: ${paths}. Check that each new snapshot was reviewed.`,
@@ -137,26 +143,26 @@ export const TEST_INTEGRITY_SIGNALS = [
     id: "TI09",
     fix: {
       kind: "revert-config",
-      hint: "Revert the test-runner config change so the same tests run under the same rules, or say in the PR why it changes; a raised retry count or timeout is a warning only.",
+      hint: "Revert the test-runner or coverage config change so the same tests run and coverage counts the same files, or say in the PR why it changes; a raised retry count or timeout is a warning only.",
     },
     accept: "always",
     message: {
       allPaths: true,
       text: (_top, paths, notListed) =>
-        `This change loosens test-runner settings so that fewer tests run, a weaker run passes or the coverage gate drops: ${paths}. Check that each looser setting was meant.${notListed}`,
+        `This change loosens test-runner or coverage settings so that fewer tests run, a weaker run passes, coverage counts fewer files or the coverage gate drops: ${paths}. Check that each looser setting was meant.${notListed}`,
     },
   },
   {
     id: "TI10",
     fix: {
       kind: "revert-config",
-      hint: "Restore the test script in package.json so it runs the whole suite and fails when a test fails, or say in the PR why it changes.",
+      hint: "Restore the test script so it runs the whole suite and fails when a test fails, or say in the PR why it changes.",
     },
     accept: "always",
     binary: true,
     message: {
       text: (_top, paths) =>
-        `This change weakens a test script in package.json, so the test run can pass without the tests passing: ${paths}. Check that the change was meant.`,
+        `This change weakens a test script in package.json${paths.includes("pyproject.toml") ? " or replaces a test runner in pyproject.toml" : ""}, so the test run can pass without the tests passing: ${paths}. Check that the change was meant.`,
     },
   },
   {
@@ -165,6 +171,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "revert-config",
       hint: "Revert the workflow change so CI runs the tests on pull requests as before.",
     },
+    accept: "block",
     binary: true,
     message: {
       text: (_top, paths) =>
@@ -191,6 +198,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       hint: "Remove the added coverage pragma and add a test that runs those lines, or say in the PR why they cannot be tested.",
     },
     accept: "always",
+    binary: true,
     message: {
       text: (_top, paths) =>
         `This change adds comments that leave code out of coverage: ${paths}. Check that each was meant.`,
@@ -200,8 +208,9 @@ export const TEST_INTEGRITY_SIGNALS = [
     id: "TI14",
     fix: {
       kind: "revert-config",
-      hint: "Revert the change to the coverage settings of the pharn-ci config so the gate measures the same files as before.",
+      hint: "Revert the change to the coverage settings of the Pharn Guard config so the gate measures the same files as before.",
     },
+    accept: "block",
     binary: true,
     message: {
       text: (_top, paths) =>
@@ -215,6 +224,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "request-review",
       hint: "Ask a reviewer to confirm the code does not special-case the value the test checks.",
     },
+    accept: "block",
   },
   {
     id: "TI16",
@@ -222,6 +232,7 @@ export const TEST_INTEGRITY_SIGNALS = [
       kind: "request-review",
       hint: "Ask a reviewer to confirm the lint or type suppression added to the test file is needed.",
     },
+    accept: "block",
     message: {
       text: (_top, paths) =>
         `This change adds comments that switch off a linter or type checker in test files: ${paths}.`,

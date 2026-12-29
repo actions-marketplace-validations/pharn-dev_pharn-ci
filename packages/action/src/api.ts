@@ -1,4 +1,5 @@
 import type { getOctokit } from "@actions/github";
+import { type DiffLinkMode, linkModeOf } from "@pharn-guard/core";
 import type { GitHubApi } from "./run.js";
 
 type Octokit = ReturnType<typeof getOctokit>;
@@ -36,6 +37,21 @@ export function diffText(data: unknown): string {
 }
 
 /**
+ * A pull request's author and its description with the earlier versions. Constant: the numbers and names are variables.
+ * 100 entries are all GitHub keeps.
+ */
+const DESCRIPTION_HISTORY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      author { __typename login }
+      body
+      lastEditedAt
+      userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editedAt deletedAt diff } }
+    }
+  }
+}`;
+
+/**
  * The GitHub API, with the client built on first use. A run with `comment: false` and a local diff
  * makes no API call, so it needs no token. Without one, every call rejects, and run() degrades the
  * way it does for any API failure (DIFF_UNAVAILABLE for the compare fallback, a warning for the comment).
@@ -49,16 +65,17 @@ export function createGitHubApi(opts: GitHubApiOptions): GitHubApi {
     }
     return client;
   };
+  const fetchPull = async (pullNumber: number): Promise<PullRequest> => {
+    const { octokit, owner, repo } = connect();
+    return (await octokit.rest.pulls.get({ owner, repo, pull_number: pullNumber })).data;
+  };
   // One `GET /pulls/{n}` per pull request for the client's life (one run): the PR-number target, the agent PR detection
   // and the accept label all read the same pull request. A failed read is not kept, so a later caller asks again.
   const pulls = new Map<number, Promise<PullRequest>>();
   const getPull = (pullNumber: number): Promise<PullRequest> => {
     let pending = pulls.get(pullNumber);
     if (pending === undefined) {
-      pending = (async () => {
-        const { octokit, owner, repo } = connect();
-        return (await octokit.rest.pulls.get({ owner, repo, pull_number: pullNumber })).data;
-      })();
+      pending = fetchPull(pullNumber);
       pulls.set(pullNumber, pending);
       pending.catch(() => pulls.delete(pullNumber));
     }
@@ -84,6 +101,23 @@ export function createGitHubApi(opts: GitHubApiOptions): GitHubApi {
       const data = await getPull(pullNumber);
       return { author: data.user, labels: data.labels, commits: data.commits };
     },
+    async getPullRequestBody(pullNumber) {
+      // Takes a copy that is there, and leaves none: the accept label is judged later, and on a pull_request run it has to
+      // see the labels of that moment, not the ones from before the contract request.
+      return (await (pulls.get(pullNumber) ?? fetchPull(pullNumber))).body;
+    },
+    async getDescriptionHistory(pullNumber) {
+      const { octokit, owner, repo } = connect();
+      const data = await octokit.graphql<{ repository?: { pullRequest?: unknown } | null } | null>(
+        DESCRIPTION_HISTORY,
+        {
+          owner,
+          repo,
+          number: pullNumber,
+        },
+      );
+      return data?.repository?.pullRequest;
+    },
     async listPullRequestCommits(pullNumber, page) {
       const { octokit, owner, repo } = connect();
       const res = await octokit.rest.pulls.listCommits({ owner, repo, pull_number: pullNumber, per_page: 100, page });
@@ -100,12 +134,21 @@ export function createGitHubApi(opts: GitHubApiOptions): GitHubApi {
       });
       return { events: res.data, hasNext: /\brel="next"/.test(String(res.headers.link ?? "")) };
     },
+    async removeLabel(issueNumber, name) {
+      const { octokit, owner, repo } = connect();
+      await octokit.rest.issues.removeLabel({ owner, repo, issue_number: issueNumber, name });
+    },
     async listTree(sha) {
       const { octokit, owner, repo } = connect();
       const { data } = await octokit.rest.git.getTree({ owner, repo, tree_sha: sha, recursive: "1" });
-      // Only files count: drop directories ("tree") and submodule entries ("commit").
+      // Only files count: drop directories ("tree") and submodule entries ("commit"), which `links` names.
       const paths = data.tree.flatMap((entry) => (entry.type === "blob" && entry.path ? [entry.path] : []));
-      return { paths, truncated: data.truncated === true };
+      const links = new Map<string, DiffLinkMode>();
+      for (const { path, mode } of data.tree) {
+        const kind = linkModeOf(mode);
+        if (path && kind !== undefined) links.set(path, kind);
+      }
+      return { paths, truncated: data.truncated === true, ...(links.size === 0 ? {} : { links }) };
     },
     async viewerLogin() {
       const { octokit } = connect();

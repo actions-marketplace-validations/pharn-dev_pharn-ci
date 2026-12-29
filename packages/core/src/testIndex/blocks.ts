@@ -1,4 +1,6 @@
 import ts from "typescript5";
+import type { ConstAlias } from "./constAliases.js";
+import type { FilterHit, FilterReader } from "./filteredTable.js";
 import { isEmptyTable, optionModifiers } from "./switchOff.js";
 import { collapseWhitespace, cutName } from "./text.js";
 import { TEST_MODIFIER_ORDER, type TestBlockKind, type TestModifier } from "./types.js";
@@ -30,6 +32,11 @@ export const HOOK_WORDS: ReadonlySet<string> = new Set([
   "after",
 ]);
 
+/** Whether the word is one the index reads as it stands: a test, describe or hook word (so never an alias name). */
+export function isIndexBlockWord(word: string): boolean {
+  return TEST_WORDS.has(word) || DESCRIBE_WORDS.has(word) || HOOK_WORDS.has(word);
+}
+
 /** The property names that may follow a block word, and what each adds (`null` adds nothing). */
 export const MEMBER_MODIFIERS: ReadonlyMap<string, TestModifier | null> = new Map([
   ["skip", "skip"],
@@ -54,7 +61,10 @@ const CALLABLE_MEMBERS: ReadonlySet<string> = new Set(["each", "for", "skipIf", 
 /** The members after which the callee may be tagged with a template: ``it.each`table`(…)``. */
 const TAGGABLE_MEMBERS: ReadonlySet<string> = new Set(["each", "for"]);
 
-type Link = { type: "prop"; name: string } | { type: "call"; emptyTable: boolean } | { type: "template" };
+type Link =
+  | { type: "prop"; name: string }
+  | { type: "call"; emptyTable: boolean; table: ts.Expression | undefined }
+  | { type: "template" };
 
 export interface BlockCall {
   kind: TestBlockKind;
@@ -65,10 +75,17 @@ export interface BlockCall {
   callback: ts.ArrowFunction | ts.FunctionExpression | null;
   /** The `.each` or `.for` table is an empty array literal. */
   emptyTable: boolean;
+  /** The filtered or conditional `.each`/`.for` table (when not an empty literal), else `null` (CORE-1291). */
+  filteredTable: FilterHit | null;
+  /**
+   * The index of the callback parameter that is the test context: 0, or 1 under Vitest's `.for` (a table row comes
+   * first), or `null` under `.each`, whose callback receives only table data.
+   */
+  contextParam: number | null;
 }
 
-/** The callee as its root identifier and the links after it, or `null` when it is any other shape. */
-function decompose(callee: ts.Expression): { root: string; links: Link[] } | null {
+/** The callee as its root identifier (and that node) and the links after it, or `null` when it is any other shape. */
+function decompose(callee: ts.Expression): { root: string; rootNode: ts.Identifier; links: Link[] } | null {
   const links: Link[] = [];
   let current: ts.Expression = callee;
   for (;;) {
@@ -76,7 +93,7 @@ function decompose(callee: ts.Expression): { root: string; links: Link[] } | nul
       links.push({ type: "prop", name: current.name.text });
       current = current.expression;
     } else if (ts.isCallExpression(current)) {
-      links.push({ type: "call", emptyTable: isEmptyTable(current) });
+      links.push({ type: "call", emptyTable: isEmptyTable(current), table: current.arguments[0] });
       current = current.expression;
     } else if (ts.isTaggedTemplateExpression(current)) {
       links.push({ type: "template" });
@@ -86,7 +103,7 @@ function decompose(callee: ts.Expression): { root: string; links: Link[] } | nul
     }
   }
   if (!ts.isIdentifier(current)) return null;
-  return { root: current.text, links: links.reverse() };
+  return { root: current.text, rootNode: current, links: links.reverse() };
 }
 
 function isFunctionLiteral(node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression {
@@ -127,29 +144,58 @@ function finish(
   args: readonly ts.Expression[],
   sourceFile: ts.SourceFile,
   emptyTable = false,
+  contextParam: number | null = 0,
+  filteredTable: FilterHit | null = null,
 ): BlockCall | null {
   if (!hasBlockArguments(args)) return null;
   const callback = args.find(isFunctionLiteral) ?? null;
   if (hookWord !== null) {
     const ordered = TEST_MODIFIER_ORDER.filter((m) => modifiers.has(m));
-    return { kind, name: hookWord, nameDynamic: false, modifiers: ordered, callback, emptyTable };
+    return {
+      kind,
+      name: hookWord,
+      nameDynamic: false,
+      modifiers: ordered,
+      callback,
+      emptyTable,
+      filteredTable,
+      contextParam,
+    };
   }
   for (const modifier of optionModifiers(args)) modifiers.add(modifier);
+  // No runner runs the body of a generator given to `describe`, so none of its tests is declared (CORE-1607).
+  if (kind === "describe" && callback !== null && callback.asteriskToken !== undefined) modifiers.add("skip");
   const ordered = TEST_MODIFIER_ORDER.filter((m) => modifiers.has(m));
   const first = args[0] as ts.Expression;
   const { name, nameDynamic } = nameFromArgument(first, modifiers.has("each"), sourceFile);
-  return { kind, name, nameDynamic, modifiers: ordered, callback, emptyTable };
+  return {
+    kind,
+    name,
+    nameDynamic,
+    modifiers: ordered,
+    callback,
+    emptyTable,
+    filteredTable,
+    contextParam,
+  };
 }
 
 /**
  * Whether a call opens a test block, and which. `subtestParam` is the first parameter of the innermost enclosing
  * test's callback: `<param>.test(…)` is then a subtest. A call that is itself the callee of another call is the
  * caller's business, not a block.
+ *
+ * `aliases` are the same-file top-level `const` aliases of the file (`const d = describe.skip`). A callee whose root is in
+ * none of the word tables, is a key of the map and is written with no escape is read as the alias's spelling written in
+ * its place: the alias's members come first, as property links, before the call's own links. The word tables are always
+ * consulted first, so an alias never changes how a literal spelling is read.
  */
 export function blockCall(
   call: ts.CallExpression,
   sourceFile: ts.SourceFile,
   subtestParam: string | null,
+  aliases?: ReadonlyMap<string, ConstAlias>,
+  filters?: FilterReader,
 ): BlockCall | null {
   const callee = call.expression;
   if (
@@ -164,7 +210,15 @@ export function blockCall(
 
   const parts = decompose(callee);
   if (parts === null) return null;
-  const { root, links } = parts;
+  let root = parts.root;
+  let links = parts.links;
+  if (aliases !== undefined && !isIndexBlockWord(root)) {
+    const alias = aliases.get(root);
+    if (alias !== undefined && parts.rootNode.getText(sourceFile) === root) {
+      root = alias.root;
+      links = [...alias.members.map((name): Link => ({ type: "prop", name })), ...links];
+    }
+  }
   const modifiers = new Set<TestModifier>();
 
   let kind: TestBlockKind;
@@ -204,21 +258,28 @@ export function blockCall(
 
   let previous: string | null = null;
   let emptyTable = false;
+  let filteredTable: FilterHit | null = null;
+  let contextParam: number | null = 0;
   for (let i = from; i < links.length; i++) {
     const link = links[i] as Link;
     if (link.type === "prop") {
       if (!MEMBER_MODIFIERS.has(link.name)) return null;
+      if (link.name === "each") contextParam = null;
+      else if (link.name === "for" && contextParam !== null) contextParam = 1;
       const added = MEMBER_MODIFIERS.get(link.name);
       if (added !== undefined && added !== null) modifiers.add(added);
       previous = link.name;
     } else if (link.type === "call") {
       if (previous === null || !CALLABLE_MEMBERS.has(previous)) return null;
-      if (link.emptyTable && TAGGABLE_MEMBERS.has(previous)) emptyTable = true;
+      if (TAGGABLE_MEMBERS.has(previous)) {
+        if (link.emptyTable) emptyTable = true;
+        else filteredTable = filters?.table(link.table) ?? filteredTable;
+      }
       previous = null;
     } else {
       if (previous === null || !TAGGABLE_MEMBERS.has(previous)) return null;
       previous = null;
     }
   }
-  return finish(kind, null, modifiers, call.arguments, sourceFile, emptyTable);
+  return finish(kind, null, modifiers, call.arguments, sourceFile, emptyTable, contextParam, filteredTable);
 }

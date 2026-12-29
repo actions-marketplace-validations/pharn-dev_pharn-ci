@@ -1,6 +1,19 @@
 import { fnv1a32Hex } from "./hash.js";
 import { MAX_TEST_IMPORTS } from "./imports.js";
-import { MAX_PYTHON_RAW_ARRAY } from "./pythonTypes.js";
+import {
+  BadOutput,
+  bad,
+  checkArray,
+  checkBool,
+  checkInt,
+  checkKeys,
+  checkString,
+  isObject,
+  type Raw,
+} from "./pythonRawChecks.js";
+import { mapSourceEntry } from "./pythonSourceRaw.js";
+import type { PythonSourceIndexResult } from "./pythonTypes.js";
+import { MAX_SELF_COMPARISON_RECORDS, type SelfComparisonRecord } from "./selfComparison.js";
 import { cutName, trimBodySpaces } from "./text.js";
 import {
   MAX_TEST_BODY_CHARS,
@@ -16,14 +29,14 @@ import {
   type TestModuleMock,
 } from "./types.js";
 
-type Raw = Record<string, unknown>;
-
 const BLOCK_KINDS: readonly string[] = ["describe", "test", "hook"];
 const REFUSAL_REASONS: readonly string[] = ["syntax-error", "too-deep", "too-large", "parser-threw"];
 const REFUSED_KEYS: readonly string[] = ["id", "parsed", "reason"];
 const PARSED_KEYS: readonly string[] = ["id", "parsed", "normalized", "tests", "mocks"];
-/** The keys a parsed entry may carry besides `PARSED_KEYS`, each only when it holds (`imports` CORE-104, `aliases` CORE-356). */
-const OPTIONAL_PARSED_KEYS: readonly string[] = ["imports", "aliases"];
+/** The keys a parsed entry may carry besides `PARSED_KEYS`, each only when it holds (`imports` CORE-104, `aliases` CORE-356, `selfComparisons` CORE-1245). */
+const OPTIONAL_PARSED_KEYS: readonly string[] = ["imports", "aliases", "selfComparisons"];
+const SELF_COMPARISON_KEYS: readonly string[] = ["line", "endLine", "key"];
+const SELF_COMPARISON_KEY_HEX = /^[0-9a-f]{16}$/;
 const BLOCK_KEYS: readonly string[] = [
   "kind",
   "name",
@@ -35,76 +48,29 @@ const BLOCK_KEYS: readonly string[] = [
   "bodyEnd",
   "assertions",
 ];
-/** The keys a block may carry besides `BLOCK_KEYS`, each only when it holds (CORE-53). */
-const OPTIONAL_BLOCK_KEYS: readonly string[] = ["guarded", "emptyTable", "removedAt", "moduleSkip"];
+/** The keys a block may carry besides `BLOCK_KEYS`, each only when it holds (CORE-53; `tableRows` CORE-413). */
+const OPTIONAL_BLOCK_KEYS: readonly string[] = [
+  "guarded",
+  "emptyTable",
+  "removedAt",
+  "uncollected",
+  "uncollectedAt",
+  "moduleSkip",
+  "tableRows",
+];
 const ASSERTION_KEYS: readonly string[] = ["chain", "line", "awaited", "inTryCatch", "afterEarlyReturn"];
+/** The key an assertion may carry besides `ASSERTION_KEYS`, only when it holds: `underFalseIf`, exactly `true`. */
+const OPTIONAL_ASSERTION_KEYS: readonly string[] = ["underFalseIf"];
 const MOCK_KEYS: readonly string[] = ["callee", "specifier", "line"];
 
-/** A raw output that breaks the format. The detail names an entry and a field and never echoes the output. */
-class BadOutput extends Error {
-  readonly detail: string;
-  constructor(detail: string) {
-    super(detail);
-    this.detail = detail;
-  }
-}
-
-function isObject(value: unknown): value is Raw {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** The object has exactly these keys, all its own (so an own `__proto__` is an extra key). */
-function hasExactKeys(value: Raw, keys: readonly string[]): boolean {
-  const own = Object.keys(value);
-  if (own.length !== keys.length) return false;
-  return keys.every((key) => Object.hasOwn(value, key));
-}
-
-function bad(where: string, what: string): never {
-  throw new BadOutput(`${where}: ${what}`);
-}
-
-function checkArray(value: unknown, where: string, field: string): unknown[] {
-  if (!Array.isArray(value)) return bad(where, `${field} is not an array`);
-  if (value.length > MAX_PYTHON_RAW_ARRAY) return bad(where, `${field} is longer than ${MAX_PYTHON_RAW_ARRAY}`);
-  return value;
-}
-
-function checkInt(value: unknown, where: string, field: string, min: number): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) return bad(where, `${field} is not an integer`);
-  if (value < min) return bad(where, `${field} is below ${min}`);
-  return value;
-}
-
-function checkString(value: unknown, where: string, field: string): string {
-  if (typeof value !== "string") return bad(where, `${field} is not a string`);
-  return value;
-}
-
-function checkBool(value: unknown, where: string, field: string): boolean {
-  if (typeof value !== "boolean") return bad(where, `${field} is not a boolean`);
-  return value;
-}
-
-function checkKeys(
-  value: unknown,
-  keys: readonly string[],
-  where: string,
-  what: string,
-  optional: readonly string[] = [],
-): Raw {
-  if (!isObject(value)) return bad(where, `${what} is not an object`);
-  const present = optional.filter((key) => Object.hasOwn(value, key));
-  if (!hasExactKeys(value, [...keys, ...present])) return bad(where, `${what} has missing or extra keys`);
-  return value;
-}
+type SwitchOffFields = Pick<
+  TestBlock,
+  "guarded" | "emptyTable" | "removedAt" | "uncollected" | "uncollectedAt" | "moduleSkip" | "tableRows"
+>;
 
 /** The optional switch-off fields of a raw block, checked, only those it carries. */
-function switchOffFields(
-  raw: Raw,
-  where: string,
-): Pick<TestBlock, "guarded" | "emptyTable" | "removedAt" | "moduleSkip"> {
-  const fields: Pick<TestBlock, "guarded" | "emptyTable" | "removedAt" | "moduleSkip"> = {};
+function switchOffFields(raw: Raw, where: string): SwitchOffFields {
+  const fields: SwitchOffFields = {};
   if (Object.hasOwn(raw, "guarded")) {
     if (checkString(raw.guarded, where, "block guarded") !== "if") return bad(where, "block guarded is unknown");
     fields.guarded = "if";
@@ -114,13 +80,23 @@ function switchOffFields(
     fields.emptyTable = true;
   }
   if (Object.hasOwn(raw, "removedAt")) fields.removedAt = checkInt(raw.removedAt, where, "block removedAt", 1);
+  if (Object.hasOwn(raw, "uncollected") || Object.hasOwn(raw, "uncollectedAt")) {
+    if (raw.uncollected !== "off" && raw.uncollected !== "maybe") return bad(where, "block uncollected is unknown");
+    fields.uncollected = raw.uncollected;
+    fields.uncollectedAt = checkInt(raw.uncollectedAt, where, "block uncollectedAt", 1);
+  }
   if (Object.hasOwn(raw, "moduleSkip")) fields.moduleSkip = checkInt(raw.moduleSkip, where, "block moduleSkip", 1);
+  if (Object.hasOwn(raw, "tableRows")) fields.tableRows = checkInt(raw.tableRows, where, "block tableRows", 1);
   return fields;
 }
 
 function mapAssertion(value: unknown, where: string): TestAssertion {
-  const raw = checkKeys(value, ASSERTION_KEYS, where, "an assertion");
+  const raw = checkKeys(value, ASSERTION_KEYS, where, "an assertion", OPTIONAL_ASSERTION_KEYS);
+  if (Object.hasOwn(raw, "underFalseIf") && raw.underFalseIf !== true) {
+    return bad(where, "assertion underFalseIf is not true");
+  }
   return {
+    ...(Object.hasOwn(raw, "underFalseIf") ? { underFalseIf: true as const } : {}),
     chain: checkString(raw.chain, where, "assertion chain"),
     line: checkInt(raw.line, where, "assertion line", 1),
     awaited: checkBool(raw.awaited, where, "assertion awaited"),
@@ -210,10 +186,32 @@ function mapAliases(raw: Raw, where: string): AliasPairs | undefined {
   });
 }
 
+/** The optional self-comparison records of a parsed entry, checked strictly: at most `MAX_SELF_COMPARISON_RECORDS`. */
+function mapSelfComparisons(raw: Raw, where: string): SelfComparisonRecord[] | undefined {
+  if (!Object.hasOwn(raw, "selfComparisons")) return undefined;
+  const list = checkArray(raw.selfComparisons, where, "selfComparisons");
+  if (list.length > MAX_SELF_COMPARISON_RECORDS) {
+    return bad(where, `selfComparisons is longer than ${MAX_SELF_COMPARISON_RECORDS}`);
+  }
+  return list.map((entry): SelfComparisonRecord => {
+    const item = checkKeys(entry, SELF_COMPARISON_KEYS, where, "a self-comparison");
+    const line = checkInt(item.line, where, "self-comparison line", 1);
+    const endLine = checkInt(item.endLine, where, "self-comparison endLine", line);
+    const key = checkString(item.key, where, "self-comparison key");
+    if (!SELF_COMPARISON_KEY_HEX.test(key)) return bad(where, "self-comparison key is invalid");
+    return { line, endLine, key };
+  });
+}
+
 function mapEntry(
   value: unknown,
   index: number,
-): { result: TestIndexResult; imports: string[] | undefined; aliases: AliasPairs | undefined } {
+): {
+  result: TestIndexResult;
+  imports: string[] | undefined;
+  aliases: AliasPairs | undefined;
+  selfComparisons: SelfComparisonRecord[] | undefined;
+} {
   const where = `entry ${index}`;
   if (!isObject(value)) return bad(where, "is not an object");
   if (value.parsed === false) {
@@ -225,6 +223,7 @@ function mapEntry(
       result: { parsed: false, reason: reason as TestIndexRefusalReason },
       imports: undefined,
       aliases: undefined,
+      selfComparisons: undefined,
     };
   }
   const raw = checkKeys(value, PARSED_KEYS, where, "a parsed entry", OPTIONAL_PARSED_KEYS);
@@ -239,6 +238,7 @@ function mapEntry(
     result: { parsed: true, syntaxErrors: 0, tests, mocks },
     imports: mapImports(raw, where),
     aliases: mapAliases(raw, where),
+    selfComparisons: mapSelfComparisons(raw, where),
   };
 }
 
@@ -253,12 +253,15 @@ function mapEntry(
 export function pythonIndexFromRaw(
   stdout: string,
   count: number,
+  sources = 0,
 ):
   | {
       available: true;
       results: TestIndexResult[];
       imports: (string[] | undefined)[];
       aliases: (AliasPairs | undefined)[];
+      selfComparisons: (SelfComparisonRecord[] | undefined)[];
+      sources?: PythonSourceIndexResult[];
     }
   | { available: false; reason: "bad-output"; detail: string } {
   try {
@@ -269,13 +272,18 @@ export function pythonIndexFromRaw(
       return { available: false, reason: "bad-output", detail: "the output is not valid JSON" };
     }
     const entries = checkArray(parsed, "output", "the top level");
-    if (entries.length !== count) return bad("output", "the number of entries is not the number of files sent");
-    const mapped = entries.map((entry, index) => mapEntry(entry, index));
+    if (entries.length !== count + sources) {
+      return bad("output", "the number of entries is not the number of files sent");
+    }
+    const mapped = entries.slice(0, count).map((entry, index) => mapEntry(entry, index));
+    const mappedSources = sources > 0 ? entries.slice(count).map((entry, i) => mapSourceEntry(entry, count + i)) : [];
     return {
       available: true,
       results: mapped.map((entry) => entry.result),
       imports: mapped.map((entry) => entry.imports),
       aliases: mapped.map((entry) => entry.aliases),
+      selfComparisons: mapped.map((entry) => entry.selfComparisons),
+      ...(sources > 0 ? { sources: mappedSources } : {}),
     };
   } catch (error) {
     if (!(error instanceof BadOutput)) throw error;

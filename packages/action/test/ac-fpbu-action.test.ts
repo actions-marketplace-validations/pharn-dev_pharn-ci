@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 import { harness, PR_CONTEXT } from "./harness.js";
@@ -24,7 +24,7 @@ let headId: string;
 
 beforeAll(() => {
   // realpath: on macOS tmpdir() is behind a symlink, while git reports physical paths.
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-fpbu-action-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-fpbu-action-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   const put = (path: string, text: string) => {
     mkdirSync(join(dir, dirname(path)), { recursive: true });
@@ -69,7 +69,7 @@ describe("action: a file: policy's pull request cannot lower the threshold its b
     const { run } = await import("../src/run.js");
     const { createNodeIo } = await import("../src/node-io.js");
     const h = harness({
-      inputs: { policy: `file:${POLICY_PATH}`, upload: "never", comment: "false" },
+      inputs: { policy: `file:${POLICY_PATH}`, comment: "false" },
       files: { [`${dir}/coverage/lcov.info`]: LCOV() },
       context: {
         ...PR_CONTEXT,

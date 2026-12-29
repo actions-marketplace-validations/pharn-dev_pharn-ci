@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,7 @@ import { noNetwork } from "./required-deps.js";
 // as it always does.
 
 const captured = vi.hoisted(() => ({ inputs: [] as unknown[] }));
-vi.mock("@pharn-ci/core", async (importOriginal) => {
+vi.mock("@pharn-guard/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../core/src/index.js")>();
   return {
     ...actual,
@@ -26,6 +26,7 @@ vi.mock("@pharn-ci/core", async (importOriginal) => {
 /** The optional `CheckInput` fields gatherSources decides. */
 const GATHERED = [
   "repoFileBytes",
+  "repoLinks",
   "testSources",
   "pythonTestIndex",
   "agentConfigSources",
@@ -34,9 +35,14 @@ const GATHERED = [
   "selfModificationSources",
   "staleInstructionSources",
   "dependencySources",
+  "renamedText",
+  "specTestSources",
 ] as const;
 
-const NO_PYTHON = "pharn-ci: no Python interpreter was found (python-not-found), so TI02 and TI05 did not run";
+/** Keys a run without a task contract never gathers. */
+const WITH_CONTRACT: readonly string[] = ["specTestSources"];
+
+const NO_PYTHON = "pharn-guard: no Python interpreter was found (python-not-found), so TI02 and TI05 did not run";
 
 let dir: string;
 let baseSha: string;
@@ -49,7 +55,7 @@ function put(path: string, text: string): void {
 
 beforeAll(() => {
   // realpath: on macOS tmpdir() is behind a symlink, while git reports physical paths.
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-gather-parity-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-gather-parity-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   sh("init", "-q", "-b", "main");
   sh("config", "user.email", "test@example.com");
@@ -66,6 +72,8 @@ beforeAll(() => {
   put("AGENTS.md", "# Agents\n\nRun `npm test`. The code is in `src/math.ts`.\n");
   put("CLAUDE.md", "# Claude\n\nRun `npm test`. The code is in `src/math.ts`.\n");
   put(".claude/settings.json", `${JSON.stringify({ permissions: { allow: ["Bash(ls)"] } }, null, 2)}\n`);
+  put("notes/guide.txt", "Run `npm test` before you push.\n".repeat(5));
+  symlinkSync("guide.txt", join(dir, "notes/link"));
   put("policy/org.json", `${JSON.stringify({ version: 1, setup: { forbidden_permissions: ["Bash(curl:*)"] } })}\n`);
   sh("add", "-A");
   sh("commit", "-q", "-m", "base");
@@ -74,7 +82,10 @@ beforeAll(() => {
     "src/math.ts",
     "export const add = (a: number, b: number) => a + b;\nexport const sub = (a: number, b: number) => a - b;\n",
   );
-  put("src/math.test.ts", 'import { add } from "./math";\ntest("add", () => {\n  expect(add(1, 2)).toBe(3);\n});\n');
+  put(
+    "src/math.test.ts",
+    'import { add } from "./math";\ntest("add", () => {\n  expect(add(1, 2)).toBe(3);\n});\ntest.todo("sub");\n',
+  );
   put("tests/test_math.py", "def test_add():\n    assert 1 + 2 == 3\n");
   put(
     "package.json",
@@ -85,11 +96,14 @@ beforeAll(() => {
     ".claude/settings.json",
     `${JSON.stringify({ permissions: { allow: ["Bash(ls)", "Bash(curl:*)"] } }, null, 2)}\n`,
   );
+  sh("mv", "notes/guide.txt", "notes/guide.md");
   sh("add", "-A");
   sh("commit", "-q", "-m", "head");
   headSha = sh("rev-parse", "HEAD");
   // Not committed: the coverage report the test step wrote.
   put("coverage/lcov.info", "SF:src/math.ts\nDA:1,1\nDA:2,1\nend_of_record\n");
+  // jest-junit writes the todo like a pass.
+  put("reports/junit.xml", '<testsuite><testcase classname="sub" name="sub"/></testsuite>\n');
 }, 60_000);
 
 afterAll(() => {
@@ -108,6 +122,8 @@ interface Settings {
   policy: boolean;
   testIntegrity: "warn" | "off";
   dependencies: "auto" | "never";
+  /** A task contract: the CLI's file, and the block of the pull request description in the Action. */
+  contract?: string;
 }
 
 function lastInput(): Record<string, unknown> {
@@ -144,7 +160,9 @@ async function cliRun(settings: Settings) {
     "--dependencies",
     settings.dependencies,
     ...(settings.policy ? ["--policy-file", "policy/org.json"] : ["--no-policy"]),
+    ...(settings.contract === undefined ? [] : ["--task-contract", "contract.json", "--junit", "reports/junit.xml"]),
   ];
+  if (settings.contract !== undefined) put("contract.json", settings.contract);
   const code = await main(args, deps);
   expect(code, stderr).not.toBe(2);
   return { input: lastInput(), log: stderr.split("\n") };
@@ -159,10 +177,11 @@ async function actionRun(settings: Settings) {
     "test-integrity": settings.testIntegrity,
     dependencies: settings.dependencies,
     policy: settings.policy ? "file:policy/org.json" : "never",
-    upload: "never",
     comment: "false",
     "fail-on-verdict": "false",
+    ...(settings.contract === undefined ? {} : { spec: "on", "junit-paths": "reports/junit.xml" }),
   };
+  const pullRequest = { number: 7, base: { sha: baseSha }, head: { sha: headSha } };
   const infos: string[] = [];
   const failed: string[] = [];
   const refuse = async () => {
@@ -170,10 +189,17 @@ async function actionRun(settings: Settings) {
   };
   await run({
     getInput: (name) => inputs[name] ?? "",
-    context: { eventName: "push", sha: headSha, payload: {} },
+    notice: () => {},
+    context:
+      settings.contract === undefined
+        ? { eventName: "push", sha: headSha, payload: {} }
+        : { eventName: "pull_request", sha: headSha, payload: { pull_request: pullRequest } },
     workspace: dir,
     tempDir: join(dir, ".tmp-runner"),
     api: {
+      ...(settings.contract === undefined
+        ? {}
+        : { getPullRequestBody: async () => `\`\`\`pharn-task-contract\n${settings.contract}\n\`\`\`\n` }),
       compareDiff: refuse,
       getPullRequest: refuse,
       getPullRequestSignoff: refuse,
@@ -211,7 +237,7 @@ const ROWS: { name: string; settings: Settings; expectKeys: readonly (typeof GAT
   {
     name: "a local diff under a file policy, test integrity warn, dependencies auto",
     settings: { base: () => baseSha, policy: true, testIntegrity: "warn", dependencies: "auto" },
-    expectKeys: GATHERED,
+    expectKeys: GATHERED.filter((key) => !WITH_CONTRACT.includes(key)),
   },
   {
     // Drift (a): the diff is unavailable (the base is HEAD), yet HEAD is the head under review, so both read its
@@ -220,6 +246,7 @@ const ROWS: { name: string; settings: Settings; expectKeys: readonly (typeof GAT
     settings: { base: () => headSha, policy: true, testIntegrity: "warn", dependencies: "auto" },
     expectKeys: [
       "repoFileBytes",
+      "repoLinks",
       "testSources",
       "agentConfigSources",
       "agentInstructionSources",
@@ -231,7 +258,7 @@ const ROWS: { name: string; settings: Settings; expectKeys: readonly (typeof GAT
   {
     name: "test integrity off, dependencies never, no policy",
     settings: { base: () => baseSha, policy: false, testIntegrity: "off", dependencies: "never" },
-    expectKeys: ["repoFileBytes", "agentConfigSources", "staleInstructionSources"],
+    expectKeys: ["repoFileBytes", "repoLinks", "agentConfigSources", "staleInstructionSources", "renamedText"],
   },
 ];
 
@@ -251,6 +278,29 @@ describe("CORE-136: the CLI and the Action gather the same optional CheckInput f
       expect(input.diff).toHaveProperty("unavailable");
       expect(input.agentConfigSources).toHaveProperty("files");
       expect(input.agentConfigSources).not.toHaveProperty("unavailable");
+    }
+  });
+
+  it("CORE-475: with test integrity off a contract's todo test is still found, and no signal sees the test files", async () => {
+    const { check } = await vi.importActual<typeof import("../../core/src/index.js")>("@pharn-guard/core");
+    const contract = JSON.stringify({
+      schema: "task-contract.v1",
+      task: { id: "T-1" },
+      criteria: [{ id: "AC1", text: "Subtracts.", tests: ["sub::sub"] }],
+      tests_declared_by: "agent",
+    });
+    const run = { base: () => baseSha, policy: false, dependencies: "never" } as const;
+    for (const entry of [cliRun, actionRun]) {
+      const off = (await entry({ ...run, testIntegrity: "off", contract })).input;
+      expect(off.testSources).toBeUndefined();
+      expect(off.specTestSources).toMatchObject({ head: { files: [{ path: "src/math.test.ts" }] } });
+      const report = check(off as unknown as CheckInput);
+      expect(report.spec?.signals).toMatchObject([{ test: "sub::sub", result: "skipped" }]);
+      expect(report.testIntegrity).toMatchObject({ mode: "off", signals: [] });
+      // With the mode on, the test sources hold the file already.
+      const on = (await entry({ ...run, testIntegrity: "warn", contract })).input;
+      expect(on.specTestSources).toBeUndefined();
+      expect(check(on as unknown as CheckInput).spec?.signals).toMatchObject([{ result: "skipped" }]);
     }
   });
 

@@ -1,7 +1,8 @@
+import type { ReportChanges } from "./changes.js";
 import type { CoverageFormat } from "./coverage/types.js";
 import { coverageNotDiscoveredText } from "./coverageDiscovery.js";
 import type { ReportDependencies } from "./dependencies/check.js";
-import { MAX_KEPT_LINES } from "./diff/unified.js";
+import { MAX_KEPT_LINE_CHARS, MAX_KEPT_LINES } from "./diff/unified.js";
 import type { DiffCoverageFile, DiffCoverageResult } from "./diffCoverage.js";
 import { withFixHints } from "./fix/attach.js";
 import type { FixHint } from "./fix/table.js";
@@ -14,6 +15,7 @@ import {
   type TestIntegritySignalDefinition,
   testIntegrityCode,
 } from "./signals/registry.js";
+import type { SwapCheck } from "./swap/types.js";
 import type { ResolvedTestIntegrityMode } from "./testIntegrityMode.js";
 import { hasBinaryReason, isBinaryUnreadable, ti09NotRunStart, ti0205NotRunStart } from "./testIntegrityUnreadable.js";
 import { cutCodeUnits, replaceUnsafeChars } from "./text.js";
@@ -24,7 +26,7 @@ import { cutCodeUnits, replaceUnsafeChars } from "./text.js";
  */
 export interface Report {
   schemaVersion: 2;
-  tool: { name: "pharn-ci"; version: string };
+  tool: { name: "pharn-ci" | "pharn-gate" | "pharn-guard"; version: string };
   verdict: Verdict;
   diffCoverage: ReportDiffCoverage | null;
   agentSetup: {
@@ -36,9 +38,11 @@ export interface Report {
   messages: Message[];
   /** Test-integrity findings; always present. */
   testIntegrity: ReportTestIntegrity;
-  /** The org policy's findings; present only when a policy was asked for and is in force or unavailable. */
+  /** Every changed file with its added-line ranges and hunk positions (since 0.13.0); present when the diff was read, absent when it is unavailable, never rendered. */
+  changes?: ReportChanges;
+  /** The org policy's findings; present only when a policy file is in force. */
   policy?: ReportPolicy;
-  /** Stale agent instructions (SI01 to SI03; SI04 is not emitted); present only when there is at least one finding. */
+  /** Stale agent instructions and hook commands (SI01 to SI03; SI04 is not emitted); present only when there is at least one finding. */
   setupHealth?: ReportSetupHealth;
   /** The prompt-injection scan's findings; present only when there is at least one. */
   injection?: ReportInjection;
@@ -48,11 +52,149 @@ export interface Report {
   dependencies?: ReportDependencies;
   /** Run metadata; present only when the caller (the Action) gave it. */
   meta?: ReportMeta;
+  /**
+   * The swap check (since 0.17.0): whether the changed tests fail on the base code, as `pharn-guard test --swap-check`
+   * wrote it; present only when a swap report was named and could be used.
+   */
+  swapCheck?: SwapCheck;
+  /**
+   * The task contract the pull request was read for (since 0.18.0); present only when the Action's
+   * `spec` input, the org policy (`spec.signals` or rule P16) or the CLI's `--task-contract` asked for one. Of the
+   * contract it holds the task id, counts, and the criterion and test ids of its findings.
+   */
+  spec?: ReportSpec;
 }
 
+/** The `spec` object of the report. */
+export interface ReportSpec {
+  /** Where the contract in use came from; `none` when there is none, and `reason` then says why. `app`: up to 0.18.0. */
+  source: "app" | "description" | "file" | "none";
+  /** The task's id. With `none`, the id of a block that holds no contract, else null. */
+  taskId: string | null;
+  reason?: "no-pull-request" | "no-block" | "description-unreadable" | "unusable" | "reference-only";
+  /**
+   * `not-asked`, or absent when no usable block was read and for the CLI's file. Up to 0.18.0 it said what the hosted app
+   * answered about the id a block names.
+   */
+  app?: "found" | "unknown" | "not-asked" | "no-answer";
+  /** Present only when a contract is in use. `tests` counts the distinct test ids its criteria name. */
+  counts?: { criteria: number; tests: number; allowedPaths: number; protectedPaths: number };
+  /** SC02's outcome; present only with a contract in use. */
+  testResults?: ReportSpecTestResults;
+  /** SC03's outcome; present only with a contract in use. */
+  scope?: ReportSpecScope;
+  /** What became of the `pharn/contract-approved` label; absent when no approval was given. */
+  approval?: ReportSpecApproval;
+  /** The findings of the checks against the contract, at most 200. Empty when nothing was found or nothing was checked. */
+  signals: ReportSpecSignal[];
+  /** How many findings the 200-entry cap left out of `signals`; absent when none were. */
+  signalsOmitted?: number;
+  /** The fix task of an unattended fix. No longer written: only releases up to 0.18.0 did, under a hosted policy. */
+  fixTask?: ReportSpecFixTask;
+}
+
+/** The incident's fix task and SC03's findings against its `allowed_paths`, up to 0.18.0. */
+export interface ReportSpecFixTask {
+  /** The task the pull request's commits name; null when they name none, or several. */
+  taskId: string | null;
+  /** `false`: no task could be used, and the P16 violation says why. */
+  inUse: boolean;
+  /** How many paths the task allows; only with `inUse`. */
+  allowedPaths?: number;
+  /** Only with `inUse`. */
+  scope?: {
+    checked: boolean;
+    /** Only with `checked: false`. */
+    reason?: "no-scope" | "no-diff";
+    /** The distinct changed paths, both paths of a rename; only with `checked: true`, like the next one. */
+    paths?: number;
+    outside?: number;
+  };
+  /** One per changed path outside the task's, at most 200, always `block`. */
+  signals: ReportSpecScopeSignal[];
+  /** How many findings the cap left out; absent when none. */
+  signalsOmitted?: number;
+}
+
+/** Whether the tests the contract's criteria name ran and passed, by the run's JUnit results. */
+export interface ReportSpecTestResults {
+  checked: boolean;
+  /** Why nothing was checked; only with `checked: false`. */
+  reason?: "policy-off" | "no-tests" | "no-junit" | "no-results";
+  /** Distinct test ids; only with `checked: true`, and together `counts.tests`. */
+  passed?: number;
+  notPassed?: number;
+  /** How many criteria name no test, so nothing is checked for them; absent when none. */
+  criteriaWithoutTests?: number;
+  /**
+   * `true` when a JUnit file or test case of this run was refused or left out: a missing test may be in it, and so may a
+   * failed run of a test counted in `passed`.
+   */
+  incomplete?: true;
+  /** How many JUnit files prove no pass because the repository holds them (a failure in one counts); absent when none. */
+  committedFiles?: number;
+  /** `true` when the org policy's `block` was applied as `warn`: no reviewer approved the contract. */
+  limitedBySource?: true;
+}
+
+/** Whether the change stayed inside the contract's paths. The lists are from the document `ReportSpec.source` names. */
+export interface ReportSpecScope {
+  checked: boolean;
+  /** Why nothing was checked; only with `checked: false`. */
+  reason?: "policy-off" | "no-scope" | "no-diff";
+  /** The distinct changed paths, both paths of a rename; only with `checked: true`, like the next two. */
+  paths?: number;
+  /** How many of them are not in the allowed paths (a path that is also protected counts there only). */
+  outside?: number;
+  protected?: number;
+  /**
+   * How many more are not in the allowed paths and left out as a lockfile or a generated file, never a protected path;
+   * absent when none.
+   */
+  generated?: number;
+  /** As `ReportSpecTestResults.limitedBySource`. */
+  limitedBySource?: true;
+}
+
+/** A reviewer's approval of the contract in the pull request description. It can only make the check stricter. */
+export interface ReportSpecApproval {
+  /** `unusable`: a reviewer approved, and what they approved is not what the description holds, or that cannot be told. */
+  state: "stands" | "not-counted" | "unusable";
+  /** The reviewer's login; only with `stands`. */
+  by?: string;
+  /** Only with `unusable`. */
+  reason?: "changed" | "no-contract" | "unreadable";
+}
+
+/** An SC02 finding: a test of a criterion that did not run or did not pass. Both ids are the contract's own. */
+export interface ReportSpecTestSignal {
+  id: "SC02";
+  severity: "block" | "warn" | "info";
+  criterion: string;
+  test: string;
+  /** `quarantined` (the test was on the org's quarantine list) is no longer written: only releases up to 0.18.0 did. */
+  result: "missing" | "quarantined" | "failed" | "skipped";
+  /** How to fix it; set by `buildReport`. */
+  fix?: FixHint;
+}
+
+/** An SC03 finding: a changed path outside the contract's scope. One per path. */
+export interface ReportSpecScopeSignal {
+  id: "SC03";
+  severity: "block" | "warn" | "info";
+  path: string;
+  /** `protected` wins for a path that is also outside the allowed paths. */
+  rule: "outside-allowed" | "protected";
+  /** How to fix it; set by `buildReport`. */
+  fix?: FixHint;
+}
+
+/** A finding of a check against the task contract. */
+export type ReportSpecSignal = ReportSpecTestSignal | ReportSpecScopeSignal;
+
 /**
- * One stale-instruction finding: the instruction file, the 1-based line, what it names (`command`, `path` or `file`) and
- * the signal id. `token` is the command in canonical form (`pnpm run build`, `make test`) or the path, present only
+ * One stale-instruction finding: the instruction file or agent settings file (for a hook command, since CORE-627), the
+ * 1-based line, what it names (`command`, `path` or `file`) and the signal id. `token` is the command in canonical form (`pnpm run build`, `make test`) or the path, present only
  * when every character is a repo-path character (plus `:` and `@` in a script name) and it is at most 200 long.
  */
 export interface ReportStaleInstruction {
@@ -91,9 +233,9 @@ export interface ReportInjection {
 }
 
 /**
- * The `flaky` object of the report: the run's JUnit results under the org's quarantine list. `quarantined` holds the
- * distinct ids of the quarantined tests that failed in this run, sorted in code-unit order, at most 200; `uploaded` is
- * true only when the normalised results were stored on pharn.dev.
+ * The `flaky` object of the report: the run's JUnit results. `unquarantined` holds the distinct ids of the failed tests,
+ * sorted in code-unit order, at most 200; it is absent when none failed. There is no quarantine list and no upload since
+ * the release after 0.18.0, so `quarantined` is always empty, `quarantinedFailures` 0 and `uploaded` false.
  */
 export interface ReportFlaky {
   uploaded: boolean;
@@ -102,6 +244,7 @@ export interface ReportFlaky {
   quarantined: string[];
   quarantinedFailures: number;
   unquarantinedFailures: number;
+  unquarantined?: string[];
 }
 
 /** One finding of an org-policy rule, as the report carries it. */
@@ -117,7 +260,10 @@ export interface ReportPolicyViolation {
 
 /** The `policy` object of the report: where the policy came from and what the rules found. */
 export interface ReportPolicy {
-  /** `config` is reserved by the schema and never produced: no policy is read from `.pharn/ci.yml`. */
+  /**
+   * `input`: a policy file. `config` is reserved by the schema and never produced. `app` and `none`, with `version` and
+   * `fetchedAt`, are of the hosted policy, which only releases up to 0.18.0 fetched.
+   */
   source: "app" | "input" | "config" | "none";
   version: number | null;
   fetchedAt?: string;
@@ -225,10 +371,16 @@ export interface ReportMeta {
   prLabels?: string[];
   /** The agent co-authors of its commits, as `<hint or login> <email>`; at most 20. A person is never recorded. */
   coAuthors?: string[];
-  /** The known agent the evidence points to, or `null`. */
+  /** The known agent the evidence points to or a commit trailer declares, or `null`. */
   agentHint?: string | null;
   /** `true` when the pull request counts as an agent PR, including when the evidence could not be read in full. */
   isAgentPr?: boolean;
+  /**
+   * The incident ids the pull request names (`Pharn-Incident:` trailers of its commits and `pharn/incident-<id>`
+   * labels): distinct, sorted, at most 10 (label ids kept first), each matching `^[A-Za-z0-9_-]{1,64}$`. Absent when it names none; set by the
+   * Action on a pull request run only. A claim, not proof.
+   */
+  fixes?: string[];
   upload: { status: "ok" | "skipped" | "failed" | "too_large"; runUrl?: string };
 }
 
@@ -270,6 +422,7 @@ export type MessageCode =
   | "COVERAGE_PATHS_PARTIALLY_UNMATCHED"
   | "COVERAGE_LINES_SKIPPED"
   | "CONFIG_CHANGED_IN_DIFF"
+  | "CONFIG_BASE_UNREADABLE"
   | "COVERAGE_FILE_TRACKED"
   | "DIFF_BINARY_COVERED_FILE"
   | "TEST_FILES_DELETED"
@@ -281,6 +434,7 @@ export type MessageCode =
   | TestIntegrityMessageCode
   | "TEST_INTEGRITY_INDEX_UNAVAILABLE"
   | "TEST_INTEGRITY_TEXT_TRUNCATED"
+  | "TEST_INTEGRITY_VENDORED_SKIPPED"
   | "TEST_INTEGRITY_ACCEPTED"
   | "TEST_INTEGRITY_ACCEPT_IGNORED"
   | "AGENT_CONFIG_SECRET_S01"
@@ -298,6 +452,7 @@ export type MessageCode =
   | "POLICY_UNAVAILABLE"
   | "POLICY_OVERRIDE_IGNORED"
   | "UPLOAD_TOO_LARGE"
+  | "UPLOAD_CHANGES_OMITTED"
   | "POLICY_P08"
   | "POLICY_P09"
   | "POLICY_P11"
@@ -311,6 +466,7 @@ export type MessageCode =
   | "POLICY_P07"
   | "POLICY_P13"
   | "POLICY_P14"
+  | "POLICY_P16"
   | "TESTS_NOT_EXERCISING_CHANGES"
   | "SETUP_STALE_SI01"
   | "SETUP_STALE_SI02"
@@ -322,6 +478,7 @@ export type MessageCode =
   | "INJECTION_PI04"
   | "INJECTION_PI05"
   | "INJECTION_TEXT_TRUNCATED"
+  | "INJECTION_TEXT_UNSCANNED"
   | "JUNIT_NOT_FOUND"
   | "JUNIT_INVALID"
   | "JUNIT_TOO_LARGE"
@@ -333,12 +490,28 @@ export type MessageCode =
   | "DEPENDENCY_D05"
   | "DEPENDENCY_LOOKUP_UNAVAILABLE"
   | "DEPENDENCY_CHECK_INCOMPLETE"
-  | "POLICY_KEYS_UNKNOWN";
+  | "POLICY_KEYS_UNKNOWN"
+  | "SWAP_CHECK_RESULT"
+  | "SWAP_REPORT_UNUSABLE"
+  | "TASK_CONTRACT_UNUSABLE"
+  | "TASK_CONTRACT_UNAVAILABLE"
+  | "TASK_CONTRACT_SC02"
+  | "TASK_CONTRACT_TESTS_NOT_CHECKED"
+  | "TASK_CONTRACT_SC03"
+  | "TASK_CONTRACT_SCOPE_NOT_CHECKED"
+  | "TASK_CONTRACT_APPROVAL_UNUSABLE"
+  | "TASK_CONTRACT_APPROVAL_IGNORED"
+  | "POLICY_P15";
 
 export interface Message {
   level: MessageLevel;
   code: MessageCode;
   text: string;
+  /**
+   * The org policy rule whose own requirement this message reports, at that rule's level (CORE-1251): only `P01`, on
+   * `NO_AGENT_SETUP_FILES` and `AGENT_SETUP_EXPECTED_MISSING`. Absent: the message reports the run's own settings.
+   */
+  rule?: "P01";
   /** How to fix it (since 0.9.0): one kind and one fixed sentence per code, never a `target`. */
   fix?: FixHint;
 }
@@ -380,7 +553,7 @@ export interface BuildReportInput {
   diffCoverage: DiffCoverageResult | null;
   /** Threshold that applies even when diff coverage could not be computed. */
   threshold: number | null;
-  /** The pharn-ci config in use, as a repo path (null outside the repo); absent means `.pharn/ci.yml`. */
+  /** The Pharn Guard config in use, as a repo path (null outside the repo); absent means `.pharn/ci.yml`. */
   configRepoPath?: string | null | undefined;
   /** The format the coverage file was read as; carried into `diffCoverage.format` when given. */
   coverageFormat?: CoverageFormat | undefined;
@@ -401,9 +574,16 @@ export interface BuildReportInput {
   changedConfigPaths?: readonly string[] | undefined;
   /**
    * Where the config in use was read from when the change touches it (`CheckInput.configSource`). Only read
-   * when `changedConfigPaths` names the config in use.
+   * when `changedConfigPaths` names the config in use. `unreadable` also adds a `CONFIG_BASE_UNREADABLE` error.
    */
   configSource?: ConfigSource | undefined;
+  /**
+   * True when `check()` read every edit `changedConfigPaths` names as one the owner treats as harmless (CORE-415: a
+   * config edit that only tightens, a workflow edit outside the guarded places). The `CONFIG_CHANGED_IN_DIFF` message is
+   * then a note (`info`) instead of a warning; an `error` (an unreadable merge-base copy under a gate) stays an error.
+   * Absent or false: the message is a warning.
+   */
+  configChangeInfo?: boolean | undefined;
   /** Repo-relative path of the coverage file when it is a tracked file; absent adds no message. */
   trackedCoverageFile?: string | undefined;
   /**
@@ -437,18 +617,24 @@ export interface BuildReportInput {
    */
   testIntegritySignals?: readonly TestIntegritySignal[] | undefined;
   /**
-   * The files whose kept diff text was cut at the bound where a signal reads the added lines (see
-   * `textCutSignalFiles`), so a finding past the cut is not seen. Adds one `TEST_INTEGRITY_TEXT_TRUNCATED` warn
-   * message unless the mode is off (an error in mode `block` when `textTruncatedTestFiles` is not empty). Absent or
-   * empty adds nothing.
+   * The files whose kept diff text was cut, past 5000 lines or at a long line, where a signal reads the added lines
+   * (see `textCutSignalFiles`), so a finding past the cut is not seen. Adds one `TEST_INTEGRITY_TEXT_TRUNCATED`
+   * message unless the mode is off: a warning, or an error in mode `block` for every file it names, which the accept
+   * label lowers to a warning. Absent or empty adds nothing.
    */
   textTruncatedFiles?: readonly string[] | undefined;
   /**
-   * The cut files of `textTruncatedFiles` that are test files the change modifies (see `textCutModifiedTestFiles`). With
-   * at least one and mode `block`, the `TEST_INTEGRITY_TEXT_TRUNCATED` message is an error, which the accept label
-   * lowers to a warning. A build input only; it never reaches the report.
+   * The subset of `textTruncatedFiles` that was cut at a long line (see `lineCutSignalFiles`). It changes only the
+   * message text, which then also names the 400-character line cap. Absent or empty keeps the text of a cut past
+   * 5000 lines.
    */
-  textTruncatedTestFiles?: readonly string[] | undefined;
+  textLineCutFiles?: readonly string[] | undefined;
+  /**
+   * The changed files the merge base's `.gitattributes` marks `linguist-vendored` that a test-integrity signal would
+   * otherwise have read by name, sorted. Adds one `TEST_INTEGRITY_VENDORED_SKIPPED` info message naming every one of
+   * them, with no cap, unless the mode is off. Absent or empty adds nothing.
+   */
+  vendoredSkippedFiles?: readonly string[] | undefined;
   /** The sorted languages of the test files the base-and-head signals indexed; fills `testIntegrity.languages`. */
   testIntegrityLanguages?: readonly ("ts" | "js" | "py" | "go")[] | undefined;
   /** Findings the per-file cap left out of `testIntegrity.signals`; the TI02, TI05, TI06, TI09 and TI12 messages say how many. */
@@ -461,6 +647,8 @@ export interface BuildReportInput {
    * not read).
    */
   testIndexUnavailable?: TestIndexUnavailable | undefined;
+  /** The changed files with their added-line ranges and hunk positions (see `buildChanges`); copied into `changes`. Absent adds no key. */
+  changes?: ReportChanges | undefined;
   /** The tests-changed summary (see `summarizeTestChanges`); fills `testIntegrity.changes`. Absent adds nothing. */
   testChanges?: ReportTestChanges | undefined;
   /**
@@ -503,16 +691,27 @@ export interface BuildReportInput {
    */
   dependencies?: { report: ReportDependencies; messages: readonly Message[] } | undefined;
   /**
-   * The messages of the org policy (the unavailable message, the per-rule messages and the ignored-settings message,
-   * in that order), appended after the agent config secret messages as given, so they follow every other
-   * message. Absent or empty adds nothing.
+   * The messages of the org policy (the per-rule messages, then the ignored-settings message), appended after the agent
+   * config secret messages as given, so they follow every other message. Absent or empty adds nothing.
    */
   policyMessages?: readonly Message[] | undefined;
   /**
-   * The levels the org policy's agent setup rule sets: `noFiles` for the no-agent-setup-files message (which then also says the org
-   * policy requires setup), `expectedMissing` for the expected-tools message. Absent keeps today's levels and texts.
+   * The levels the org policy's agent setup rule (P01) sets, for the policy's own requirement only (CORE-1251).
+   * `noFiles`: the level of P01's no-setup-files finding, reported in its own `NO_AGENT_SETUP_FILES` message marked
+   * `rule: "P01"`. `expectedMissing`: the level of P01's expected-tool findings, reported for `policyTools` (absent:
+   * every missing tool) in their own `AGENT_SETUP_EXPECTED_MISSING` message marked `rule: "P01"`. `beforePolicy`: what
+   * the run's own settings required before the policy; a requirement named there keeps its own message at the settings
+   * level when P01's level is lower. A missing tool P01 does not flag keeps the settings level. Absent keeps today's
+   * levels and texts.
    */
-  agentSetupLevels?: { noFiles?: MessageLevel | undefined; expectedMissing?: MessageLevel | undefined } | undefined;
+  agentSetupLevels?:
+    | {
+        noFiles?: MessageLevel | undefined;
+        expectedMissing?: MessageLevel | undefined;
+        policyTools?: readonly AgentTool[] | undefined;
+        beforePolicy?: { require: boolean; expect: readonly AgentTool[] } | undefined;
+      }
+    | undefined;
   /** The org policy object, copied into the report as given; absent adds no key. */
   policy?: ReportPolicy | undefined;
   /** The JUnit results of the run (see `junitReport`), copied into the report's `flaky` as given; absent adds no key. */
@@ -522,6 +721,14 @@ export interface BuildReportInput {
    * nothing.
    */
   flakyMessages?: readonly Message[] | undefined;
+  /** The swap check, copied into the report's `swapCheck` as given; absent adds no key. */
+  swapCheck?: SwapCheck | undefined;
+  /** The swap check's message (see `swapCheckMessages`), appended after the JUnit messages as given. Absent or empty adds nothing. */
+  swapMessages?: readonly Message[] | undefined;
+  /** The task contract's object (see `specReport`), copied into the report's `spec` as given; absent adds no key. */
+  spec?: ReportSpec | undefined;
+  /** The task contract's messages (see `specReport`), appended last as given. Absent or empty adds nothing. */
+  specMessages?: readonly Message[] | undefined;
 }
 
 /** The one message of each emitted signal id, from the registry, in its order (TI15 has none: not emitted). */
@@ -582,6 +789,9 @@ function notListedText(id: string, omitted: readonly OmittedSignals[]): string {
   return ` Not listed: ${named}${more > 0 ? ` and ${more} more files` : ""}.`;
 }
 
+/** `info < warn < error`. */
+const LEVEL_RANK: Readonly<Record<MessageLevel, number>> = { info: 0, warn: 1, error: 2 };
+
 export function buildReport(input: BuildReportInput): Report {
   const messages: Message[] = [];
   const dc = input.diffCoverage;
@@ -596,7 +806,7 @@ export function buildReport(input: BuildReportInput): Report {
     // Diff coverage could not be computed (no coverage file, none discovered, an empty or unrecognized one, coverage paths that
     // match no tracked file, or no diff). With a
     // threshold the user asked for a gate, and a gate that cannot measure must fail closed, so this is an error
-    // (threshold 0 included). Without a threshold pharn-ci only reports, so it stays a warning.
+    // (threshold 0 included). Without a threshold Pharn Guard only reports, so it stays a warning.
     const level: MessageLevel = input.threshold === null ? "warn" : "error";
     // The unavailable diff itself also fails closed in test-integrity mode block: block asked for a test-integrity
     // gate, and a gate that cannot see the change must not pass it (pre-sale review item 4).
@@ -625,7 +835,7 @@ export function buildReport(input: BuildReportInput): Report {
       messages.push({
         level,
         code: "COVERAGE_FORMAT_UNSUPPORTED",
-        text: `${where} is not in a recognized coverage format; pharn-ci reads lcov and Cobertura XML.`,
+        text: `${where} is not in a recognized coverage format; Pharn Guard reads lcov and Cobertura XML.`,
       });
     } else if (missing.reason === "coverage-paths-unmatched") {
       messages.push({ level, code: "COVERAGE_PATHS_UNMATCHED", text: unmatchedText(missing) });
@@ -679,16 +889,31 @@ export function buildReport(input: BuildReportInput): Report {
 
   if (input.changedConfigPaths !== undefined && input.changedConfigPaths.length > 0) {
     // Which copy of the config in use the check ran with, when the change touches it. Unreadable under a
-    // threshold or in mode block is an error: the check could not run with the config the repository has.
+    // threshold or in mode block is an error: the check could not run with the config the repository has. An
+    // unreadable copy is also always a CONFIG_BASE_UNREADABLE error, whatever the threshold, the mode or the policy.
+    // When every edit is one `check()` read as harmless (`configChangeInfo`), the message is a note, not a warning.
     const config = input.configRepoPath === undefined ? ".pharn/ci.yml" : input.configRepoPath;
     const source = config !== null && input.changedConfigPaths.includes(config) ? input.configSource : undefined;
     const gated = input.threshold !== null || input.testIntegrity?.mode === "block";
     const error = source === "unreadable" && gated;
     messages.push({
-      level: error ? "error" : "warn",
+      level: error ? "error" : input.configChangeInfo === true ? "info" : "warn",
       code: "CONFIG_CHANGED_IN_DIFF",
       text: `This change edits files that configure this check: ${pathList(input.changedConfigPaths)}.${configSourceText(source, config, error)} Review them before trusting the verdict.`,
     });
+    if (source === "unreadable" && config !== null) {
+      messages.push({
+        level: "error",
+        code: "CONFIG_BASE_UNREADABLE",
+        text:
+          `The Pharn Guard config ${codeSpan(config)} could not be read at the merge base (for example a shallow checkout ` +
+          "without the base commit, or no regular file of at most 1 MiB of UTF-8 text there), and this change edits, " +
+          "deletes or renames it away, so this check fails: it cannot run with the config the repository has. " +
+          `On a shallow checkout, check out the full history (${codeSpan("fetch-depth: 0")} on actions/checkout) ` +
+          "so it can be read. A copy at the merge base that is not such a file fails every change to it, " +
+          "the change that replaces it included, until such a change is merged.",
+      });
+    }
   }
   if (input.trackedCoverageFile !== undefined) {
     // A gate (a threshold, 0 included) graded by a coverage report the change itself adds or edits is no gate: that is
@@ -758,11 +983,20 @@ export function buildReport(input: BuildReportInput): Report {
     }
   }
   const cut = input.textTruncatedFiles ?? [];
-  if (cut.length > 0 && testIntegrity?.mode !== "off") {
+  const cutLevel = textTruncatedLevel(testIntegrity?.mode, cut);
+  if (cutLevel !== null) {
     messages.push({
-      level: testIntegrity?.mode === "block" && (input.textTruncatedTestFiles ?? []).length > 0 ? "error" : "warn",
+      level: cutLevel,
       code: "TEST_INTEGRITY_TEXT_TRUNCATED",
-      text: `This change is too large to check in full in ${pathList(cut)}: test integrity reads the first ${MAX_KEPT_LINES} changed lines of a file, so a weakened test past them is not seen.`,
+      text: textTruncatedText(cut, input.textLineCutFiles ?? []),
+    });
+  }
+  const vendoredSkipped = input.vendoredSkippedFiles ?? [];
+  if (testIntegrity?.mode !== "off" && vendoredSkipped.length > 0) {
+    messages.push({
+      level: "info",
+      code: "TEST_INTEGRITY_VENDORED_SKIPPED",
+      text: vendoredSkippedText(vendoredSkipped),
     });
   }
   const exercise =
@@ -773,31 +1007,66 @@ export function buildReport(input: BuildReportInput): Report {
     messages.push({ level: "warn", code: "TESTS_NOT_EXERCISING_CHANGES", text: exerciseText(exercise) });
   }
 
+  // The org policy's P01 reports its own requirement at its own level, in messages marked `rule: "P01"`; the run's own
+  // settings keep theirs. A requirement both make is reported by the settings too only when their level is higher, so
+  // each requirement ends at the stronger of the two and P01 below block never lowers what the workflow requires
+  // (CORE-1251).
+  const levels = input.agentSetupLevels;
+  const required = input.requireAgentSetup === true;
   if (input.agentSetup.files.length === 0) {
-    const required = input.requireAgentSetup === true;
     const found = "No agent setup files (CLAUDE.md, AGENTS.md, .cursor/rules, ...) were found";
-    const policyLevel = input.agentSetupLevels?.noFiles;
-    if (policyLevel !== undefined) {
+    const configMessage: Message = {
+      level: required ? "error" : "info",
+      code: "NO_AGENT_SETUP_FILES",
+      text: required ? `${found}, and agent setup is required by config.` : `${found}.`,
+    };
+    const policyLevel = levels?.noFiles;
+    if (policyLevel === undefined) {
+      messages.push(configMessage);
+    } else {
+      if (levels?.beforePolicy?.require === true && LEVEL_RANK[policyLevel] < LEVEL_RANK.error) {
+        messages.push({ ...configMessage, level: "error" });
+      }
       messages.push({
         level: policyLevel,
         code: "NO_AGENT_SETUP_FILES",
         text: `${found}, and agent setup is required by the org policy.`,
-      });
-    } else {
-      messages.push({
-        level: required ? "error" : "info",
-        code: "NO_AGENT_SETUP_FILES",
-        text: required ? `${found}, and agent setup is required by config.` : `${found}.`,
+        rule: "P01",
       });
     }
   }
 
   if (missingTools.length > 0) {
-    messages.push({
-      level: input.agentSetupLevels?.expectedMissing ?? (input.requireAgentSetup === true ? "error" : "warn"),
-      code: "AGENT_SETUP_EXPECTED_MISSING",
-      text: `No agent setup file configures the expected tool${missingTools.length === 1 ? "" : "s"}: ${missingTools.join(", ")}.`,
-    });
+    const settingsLevel: MessageLevel = required ? "error" : "warn";
+    const plural = (tools: readonly string[]) => (tools.length === 1 ? "" : "s");
+    const policyLevel = levels?.expectedMissing;
+    const flagged =
+      policyLevel === undefined
+        ? []
+        : missingTools.filter((tool) => (levels?.policyTools ?? missingTools).includes(tool));
+    // A tool P01 does not flag, or one the settings expected before the policy at a higher level than P01's.
+    const own = missingTools.filter(
+      (tool) =>
+        !flagged.includes(tool) ||
+        (policyLevel !== undefined &&
+          (levels?.beforePolicy?.expect ?? []).includes(tool) &&
+          LEVEL_RANK[settingsLevel] > LEVEL_RANK[policyLevel]),
+    );
+    if (own.length > 0) {
+      messages.push({
+        level: settingsLevel,
+        code: "AGENT_SETUP_EXPECTED_MISSING",
+        text: `No agent setup file configures the expected tool${plural(own)}: ${own.join(", ")}.`,
+      });
+    }
+    if (policyLevel !== undefined && flagged.length > 0) {
+      messages.push({
+        level: policyLevel,
+        code: "AGENT_SETUP_EXPECTED_MISSING",
+        text: `No agent setup file configures the tool${plural(flagged)} the org policy expects: ${flagged.join(", ")}.`,
+        rule: "P01",
+      });
+    }
   }
 
   const empty = input.emptyAgentSetupFiles ?? [];
@@ -816,11 +1085,13 @@ export function buildReport(input: BuildReportInput): Report {
   messages.push(...(input.dependencies?.messages ?? []));
   messages.push(...(input.policyMessages ?? []));
   messages.push(...(input.flakyMessages ?? []));
+  messages.push(...(input.swapMessages ?? []));
+  messages.push(...(input.specMessages ?? []));
   const injectionSignals = input.injectionSignals ?? [];
 
   return withFixHints({
     schemaVersion: 2,
-    tool: { name: "pharn-ci", version: input.version },
+    tool: { name: "pharn-guard", version: input.version },
     verdict: verdictOf(messages),
     diffCoverage:
       dc === null
@@ -855,6 +1126,7 @@ export function buildReport(input: BuildReportInput): Report {
       ...(input.testChanges === undefined ? {} : { changes: input.testChanges }),
       ...(exercise === undefined ? {} : { exercise: reportExercise(exercise) }),
     },
+    ...(input.changes === undefined ? {} : { changes: input.changes }),
     ...(input.policy === undefined ? {} : { policy: input.policy }),
     ...(input.staleInstructions === undefined || input.staleInstructions.length === 0
       ? {}
@@ -872,9 +1144,19 @@ export function buildReport(input: BuildReportInput): Report {
             })),
           },
         }),
-    ...(input.flaky === undefined ? {} : { flaky: { ...input.flaky, quarantined: [...input.flaky.quarantined] } }),
+    ...(input.flaky === undefined
+      ? {}
+      : {
+          flaky: {
+            ...input.flaky,
+            quarantined: [...input.flaky.quarantined],
+            ...(input.flaky.unquarantined === undefined ? {} : { unquarantined: [...input.flaky.unquarantined] }),
+          },
+        }),
     ...(input.dependencies === undefined ? {} : { dependencies: input.dependencies.report }),
     ...(input.meta === undefined ? {} : { meta: input.meta }),
+    ...(input.swapCheck === undefined ? {} : { swapCheck: input.swapCheck }),
+    ...(input.spec === undefined ? {} : { spec: input.spec }),
   });
 }
 
@@ -903,7 +1185,7 @@ function exerciseText(exercise: { checked: number; notExercised: readonly string
   const more = n - exerciseNamedCap;
   const verb = n === 1 ? "is" : "are";
   const noun = exercise.checked === 1 ? "file" : "files";
-  return `${n} of ${exercise.checked} changed source ${noun} ${verb} not imported by a test file this change adds or modifies: ${named}${more > 0 ? `, +${more} more` : ""}. A changed source file counts as exercised when a test file the change adds or modifies imports it directly (a relative import) and keeps or raises its assertion count.`;
+  return `${n} of ${exercise.checked} changed source ${noun} ${verb} not imported by a test file this change adds or modifies: ${named}${more > 0 ? `, +${more} more` : ""}. A changed source file counts as exercised when a test file the change adds or modifies imports it directly (by a relative path or a tsconfig.json path alias) and keeps or raises its assertion count.`;
 }
 
 /** The most characters of a sources reason a message quotes. */
@@ -1051,7 +1333,47 @@ function configSourceText(source: ConfigSource | undefined, config: string | nul
 
 function configName(path: string | null | undefined): string {
   if (path === undefined || path === ".pharn/ci.yml") return ".pharn/ci.yml";
-  return path === null ? "The pharn-ci config" : codeSpan(path);
+  return path === null ? "The Pharn Guard config" : codeSpan(path);
+}
+
+/**
+ * The level of `TEST_INTEGRITY_TEXT_TRUNCATED` for the files whose text a cut left unread, or `null` when the report
+ * carries no such message (no file was cut, or the mode is `off`). In mode `block` it is an error for every file the
+ * message names, because a change can pad any file a signal reads past the bound to hide a finding (CORE-407); in
+ * every other mode it is a warning. The accept label lowers the error afterwards. One rule for every kind of cut, so a
+ * cut at a long line reuses it instead of adding a second one.
+ */
+export function textTruncatedLevel(
+  mode: TestIntegrityMode | undefined,
+  cutFiles: readonly string[],
+): "error" | "warn" | null {
+  if (cutFiles.length === 0 || mode === "off") return null;
+  return mode === "block" ? "error" : "warn";
+}
+
+/**
+ * The text of `TEST_INTEGRITY_TEXT_TRUNCATED`. With no file cut at a long line it is the sentence for a cut past 5000
+ * lines, unchanged; otherwise it also names the 400-character line cap.
+ */
+function textTruncatedText(cut: readonly string[], lineCut: readonly string[]): string {
+  const head = `This change is too large to check in full in ${pathList(cut)}: test integrity reads the first`;
+  if (lineCut.length === 0)
+    return `${head} ${MAX_KEPT_LINES} changed lines of a file, so a weakened test past them is not seen.`;
+  const reads = `${MAX_KEPT_LINES} changed lines of a file and the first ${MAX_KEPT_LINE_CHARS} characters of a line`;
+  return `${head} ${reads}, so a weakened test past them is not seen.`;
+}
+
+/**
+ * The text of `TEST_INTEGRITY_VENDORED_SKIPPED`: every skipped path, none left out (the message exists so that a
+ * skipped file is never silent), and where the marker was read from.
+ */
+function vendoredSkippedText(paths: readonly string[]): string {
+  return `No test-integrity signal read ${allPaths(paths)}: the root \`.gitattributes\` at the merge base marks ${paths.length === 1 ? "it" : "them"} \`linguist-vendored\`. Check ${paths.length === 1 ? "it" : "them"} by hand if ${paths.length === 1 ? "it is" : "they are"} not generated or third-party code.`;
+}
+
+/** Every path as a code span joined with `, `, with no cap (`pathList` caps at `MAX_NAMED_PATHS`). */
+function allPaths(paths: readonly string[]): string {
+  return paths.map(codeSpan).join(", ");
 }
 
 function pathList(paths: readonly string[]): string {

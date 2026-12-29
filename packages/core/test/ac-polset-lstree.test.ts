@@ -8,7 +8,7 @@ const record = (mode: string, type: string, size: string, path: string) => `${mo
 
 describe("parseLsTreeSymlinks", () => {
   it("AC-6: returns exactly the symlink paths of git ls-tree -r -l -z output, verbatim, skipping a malformed record without throwing", async () => {
-    const core = await import("@pharn-ci/core");
+    const core = await import("@pharn-guard/core");
     expect(typeof core.parseLsTreeSymlinks, "parseLsTreeSymlinks is exported").toBe("function");
 
     const text = [
@@ -29,7 +29,15 @@ describe("parseLsTreeSymlinks", () => {
     expect(result).toBeInstanceOf(Set);
     expect([...(result as Set<string>)].sort()).toEqual([".claude/settings.json", "dir with space/link name"]);
 
+    // The same records with the submodule and each mode, as the prompt-injection scan reads them.
+    expect([...core.parseLsTreeLinks(text)]).toEqual([
+      [".claude/settings.json", "symlink"],
+      ["vendor/sub", "submodule"],
+      ["dir with space/link name", "symlink"],
+    ]);
+
     for (const hostile of ["", "\0", "\t\0", "120000", `120000 blob ${OID} 9\t\0`, "a\tb\0c d e f\tg"]) {
+      expect([...core.parseLsTreeLinks(hostile)], JSON.stringify(hostile)).toEqual([]);
       let parsed: Set<string> | undefined;
       expect(() => {
         parsed = core.parseLsTreeSymlinks(hostile);

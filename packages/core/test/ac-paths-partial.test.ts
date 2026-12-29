@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { Message } from "../src/report.js";
-import { fixture, foldCallout, foldCoverageBar, foldIntegrityColumn } from "./helpers.js";
+import {
+  fixture,
+  foldCallout,
+  foldCoverageBar,
+  foldIntegrityColumn,
+  foldRenameToBase,
+  foldToolNameToBase,
+} from "./helpers.js";
 import { foldHintsToBase } from "./hints-at-base.js";
 import { expectValidReport } from "./schema.js";
 import { withoutFix } from "./without-fix.js";
@@ -63,7 +70,12 @@ const partial = (messages: readonly Message[]) => messages.filter((message) => m
 // report-v2-skeleton (Report v2) set schemaVersion to 2, appended the empty testIntegrity block and changed the
 // footer's schema version, on purpose. Every hash in this file predates that, so each comparison maps the v2 output
 // back to its v1 form first; the constants are unchanged, and the v2 additions are asserted exactly.
-function toV1(report: { schemaVersion?: unknown; testIntegrity?: unknown }): Record<string, unknown> {
+function toV1(report: {
+  schemaVersion?: unknown;
+  testIntegrity?: unknown;
+  changes?: unknown;
+  tool?: { name?: unknown };
+}): Record<string, unknown> {
   expect(report.schemaVersion).toBe(2);
   expect(report.testIntegrity).toEqual({
     mode: "warn",
@@ -72,12 +84,21 @@ function toV1(report: { schemaVersion?: unknown; testIntegrity?: unknown }): Rec
     signals: [],
     languages: [],
   });
-  const { testIntegrity: _testIntegrity, ...v1 } = { ...report, schemaVersion: "1" };
+  // CORE-466: `changes` is taken out with `testIntegrity`; it is newer than the v1 shape the hash pins.
+  // CORE-788 and CORE-1223: `tool.name` moved from "pharn-ci" to "pharn-guard"; fold it back so every other byte stays pinned.
+  const {
+    testIntegrity: _testIntegrity,
+    changes: _changes,
+    ...v1
+  } = {
+    ...foldToolNameToBase(report),
+    schemaVersion: "1",
+  };
   return v1;
 }
 function footerToV1(markdown: string): string {
   expect(markdown).toContain("· report schema v2");
-  return markdown.replace("· report schema v2", "· report schema v1");
+  return foldRenameToBase(markdown.replace("· report schema v2", "· report schema v1"));
 }
 
 async function load() {

@@ -1,29 +1,12 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.4/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
     "useIgnoreFile": true
   },
   "files": {
-    "includes": [
-      "**",
-      "!**/dist",
-      "!fixtures",
-      "!pharn",
-      "!.pharn",
-      "!.claude/commands/pharn-*.md",
-      "!.claude/hooks",
-      "!.codex",
-      "!.agents",
-      "!.phargus",
-      "!.claude/settings.json",
-      "!CLAUDE.md",
-      "!LIMITS.md",
-      "!THREAT-MODEL.md",
-      "!pharn.config.json",
-      "!pharn.records.json"
-    ]
+    "includes": ["**", "!**/dist", "!fixtures", "!.pharn", "!.agents", "!.claude/skills", "!.phargus", "!CLAUDE.md"]
   },
   "formatter": {
     "enabled": true,
@@ -64,7 +47,7 @@
                       "https",
                       "net",
                       "process",
-                      "@pharn-ci/node-io"
+                      "@pharn-guard/node-io"
                     ],
                     "message": "packages/core is pure: no I/O. Move I/O into packages/cli, packages/action or packages/node-io."
                   }

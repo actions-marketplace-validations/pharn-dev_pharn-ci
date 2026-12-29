@@ -1,9 +1,10 @@
 import type { DiffFile } from "../diff/unified.js";
 import type { TestIntegritySignal } from "../report.js";
 import { isTestFile } from "../testFiles.js";
-import { MAX_TEST_BODY_CHARS, type TestBlock } from "../testIndex/types.js";
+import { MAX_TEST_BODY_CHARS } from "../testIndex/types.js";
 import { isTestConfigFile } from "../testSources.js";
 import { coverageSourceLanguage } from "./signalFiles.js";
+import { headNewToPair, stemFolds } from "./stemRename.js";
 import type { TestMatch } from "./testMatch.js";
 import { expectedValueEditedDetail, fullTestName } from "./testName.js";
 
@@ -42,6 +43,14 @@ const JS_MATCHERS: ReadonlySet<string> = new Set([
   "equals",
   "eql",
 ]);
+
+/**
+ * The matchers whose first argument names what is asserted on and whose second is the expected value
+ * (`expect(link).toHaveAttribute("href", "/about")`). What follows it is no expected value: Playwright takes options
+ * there (`{ ignoreCase: true }`). Only the test match reads them (`jsBodyWithoutExpected`), so a
+ * renamed test is not told as removed for its new value; TI07 does not, whatever name the test has.
+ */
+const NAMED_VALUE_MATCHERS: ReadonlySet<string> = new Set(["toHaveAttribute"]);
 
 /** The `assert.<name>(actual, expected)` functions of node:assert: the arguments after the first are expected values. */
 const NODE_ASSERT: ReadonlySet<string> = new Set([
@@ -345,6 +354,9 @@ function afterFirstComma(tokens: readonly Token[], open: number, close: number):
   return -1;
 }
 
+/** The key that stands for expected values written as literals; no token has it, since each key starts with a kind. */
+const EXPECTED_VALUE = "\u0000expected";
+
 /** One stretch of tokens that holds expected values, and the assertion it belongs to. */
 interface Region {
   start: number;
@@ -381,8 +393,11 @@ function pyOperandEnd(tokens: readonly Token[], at: number): number {
   }
 }
 
-/** The regions of a body's tokens that hold the expected values of its assertions. */
-function regionsOf(tokens: readonly Token[], language: "js" | "py"): Region[] {
+/**
+ * The regions of a body's tokens that hold the expected values of its assertions; with `forMatch`, those of
+ * `NAMED_VALUE_MATCHERS` too.
+ */
+function regionsOf(tokens: readonly Token[], language: "js" | "py", forMatch = false): Region[] {
   const regions: Region[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i] as Token;
@@ -399,6 +414,13 @@ function regionsOf(tokens: readonly Token[], language: "js" | "py"): Region[] {
         if (from !== -1) regions.push({ start: from, end: close, matcher: `assert.${t.text}` });
       } else if (JS_MATCHERS.has(t.text)) {
         regions.push({ start: open + 1, end: close, matcher: t.text });
+      } else if (forMatch && NAMED_VALUE_MATCHERS.has(t.text)) {
+        const from = afterFirstComma(tokens, open, close);
+        if (from !== -1) {
+          // The value alone, up to the next comma; a trailing comma stays in, since it adds no argument.
+          const next = afterFirstComma(tokens, from - 1, close);
+          regions.push({ start: from, end: next === -1 || next === close ? close : next - 1, matcher: t.text });
+        }
       }
       continue;
     }
@@ -430,6 +452,112 @@ function regionsOf(tokens: readonly Token[], language: "js" | "py"): Region[] {
     }
   }
   return regions;
+}
+
+/** The chai matchers whose names production code uses for its own methods (`a.equals("b")`). */
+const CHAI_EQUAL: ReadonlySet<string> = new Set(["equal", "equals", "eql"]);
+
+/**
+ * The matchers whose arguments the test match reads as written: chai's, and the ones whose first argument says which
+ * property or which call is asserted on.
+ */
+const READ_AS_WRITTEN: ReadonlySet<string> = new Set([
+  ...CHAI_EQUAL,
+  "toHaveProperty",
+  "toHaveBeenNthCalledWith",
+  "toHaveNthReturnedWith",
+]);
+
+/** An escape in a string literal: a code point (hex, unicode or octal), a white-space one, or a line continuation. */
+const ESCAPE = /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|([0-7]{1,3})|[tnrvf\s])/g;
+
+/** Whether a literal can state an expected value: not `undefined`, a blank string or a regular expression. */
+function statesValue(literal: Token): boolean {
+  if (literal.value === "k:undefined" || literal.value.startsWith("r:")) return false;
+  if (!literal.value.startsWith("s:")) return true;
+  const text = literal.value
+    .slice(2)
+    .replace(ESCAPE, (_all, x?: string, u?: string, braced?: string, octal?: string) => {
+      const hex = x ?? u ?? braced;
+      const code = hex !== undefined ? Number.parseInt(hex, 16) : octal !== undefined ? Number.parseInt(octal, 8) : 32;
+      return String.fromCodePoint(Math.min(code, 0x10ffff));
+    });
+  return text.trim() !== "";
+}
+
+/**
+ * How many arguments the tokens from `start` to `end` are, when they are expected values written out as literals, else
+ * 0. They hold at least one string, number or keyword literal, and besides those only the brackets, commas, colons and
+ * signs of array and object literals and the names before a colon. A literal that checks next to nothing makes the
+ * whole stretch not one (`statesValue`): `undefined`, a blank string, and any regular expression, since what one
+ * matches is not read. Neither is a stretch with a call, a name, a spread or an operator between two values (`9 - 4`).
+ * With `anyLiteral` every literal counts.
+ */
+function literalArguments(tokens: readonly Token[], start: number, end: number, anyLiteral: boolean): number {
+  let literals = 0;
+  let afterValue = false;
+  let depth = 0;
+  let commas = 0;
+  for (let i = start; i < end; i++) {
+    const token = tokens[i] as Token;
+    const { kind, text } = token;
+    if (kind === "punct" && (text === "," || text === ":")) {
+      afterValue = false;
+      // A trailing comma adds no argument.
+      if (text === "," && depth === 0 && i + 1 < end) commas++;
+    } else if (kind === "punct" && (text === "]" || text === "}")) {
+      depth--;
+      afterValue = true;
+    } else if (afterValue) return 0;
+    else if (kind === "lit") {
+      if (!anyLiteral && !statesValue(token)) return 0;
+      literals++;
+      afterValue = true;
+    } else if (kind === "word") {
+      const next = tokens[i + 1];
+      if (i + 1 >= end || next?.kind !== "punct" || next.text !== ":") return 0;
+      afterValue = true;
+    } else if (kind === "punct" && (text === "[" || text === "{")) depth++;
+    else if (kind !== "punct" || text !== "-") return 0;
+  }
+  return literals > 0 ? commas + 1 : 0;
+}
+
+/**
+ * The tokens of a JavaScript or TypeScript body as `kind:value` keys, each stretch of expected values written as
+ * literals (`literalArguments`) as one key, `EXPECTED_VALUE` and its number of arguments, so an assertion that lost one
+ * differs. A stretch that is anything else (`{}`, `undefined`, a name, a call, no argument at all) keeps its tokens,
+ * and so do the arguments of the matchers in `READ_AS_WRITTEN` and every argument but the second of those in
+ * `NAMED_VALUE_MATCHERS`. The test match reads this too (`renamesWithNewExpected`), so an edit to the matcher lists
+ * above also changes what TI02 clears. Compare the arrays key by key, never joined: a string literal can hold any
+ * separator.
+ *
+ * `loosely` is for telling look-alikes, not for pairing: every literal counts, the number of arguments does not, and
+ * only chai's matchers are read as written. Two bodies that agree without it agree with it too.
+ *
+ * With `namedValues` false the matchers in `NAMED_VALUE_MATCHERS` keep every argument.
+ */
+export function jsBodyWithoutExpected(body: string, loosely = false, namedValues = true): string[] {
+  const tokens = lexJs(body);
+  const keys: string[] = [];
+  let at = 0;
+  const keepUntil = (end: number) => {
+    for (; at < end; at++) {
+      const token = tokens[at] as Token;
+      keys.push(`${token.kind}:${token.value}`);
+    }
+  };
+  for (const { start, end, matcher } of regionsOf(tokens, "js", namedValues)) {
+    // A region inside one already taken, or one that is not literals, keeps its tokens as they are read.
+    if (start < at || (loosely ? CHAI_EQUAL : READ_AS_WRITTEN).has(matcher)) continue;
+    const count = literalArguments(tokens, start, end, loosely);
+    if (count === 0) continue;
+    keepUntil(start);
+    keys.push(loosely ? EXPECTED_VALUE : `${EXPECTED_VALUE}:${count}`);
+    at = end;
+  }
+  keepUntil(tokens.length);
+  return keys;
 }
 
 /** A body with the literals of its expected values taken out: the rest as keys, and the literals with their matcher. */
@@ -479,22 +607,44 @@ function mask(body: string, language: "js" | "py"): Masked {
   return { keys, literals };
 }
 
-/** The matcher of the first expected value that differs, when the two bodies differ only in such values; else null. */
-function editedMatcher(base: TestBlock, head: TestBlock, language: "js" | "py"): string | null {
-  if (base.body === head.body) return null;
-  if (base.body.length >= MAX_TEST_BODY_CHARS || head.body.length >= MAX_TEST_BODY_CHARS) return null;
-  const a = mask(base.body, language);
-  const b = mask(head.body, language);
+/**
+ * The matcher of the first expected value that differs, when the two bodies differ only in such values; else null.
+ * `folded`, when given, compares the rest of the two bodies token by token through `folded.fold` (`stemFold`), and
+ * `folded.same` also counts two different values as the same. The expected values and their matchers are always read
+ * from the bodies as written, so a fold that rewrites a matcher's name (`toThrowError` for `error` to `failure`) never
+ * hides one.
+ */
+function editedMatcher(
+  base: string,
+  head: string,
+  language: "js" | "py",
+  folded?: { fold: (text: string) => string; same: (a: string, b: string) => boolean },
+): string | null {
+  if (base === head) return null;
+  const a = mask(base, language);
+  const b = mask(head, language);
   if (a.keys.length !== b.keys.length || a.literals.length !== b.literals.length) return null;
-  for (let i = 0; i < a.keys.length; i++) if (a.keys[i] !== b.keys[i]) return null;
+  const key = folded === undefined ? (k: string) => k : foldedKey(folded.fold);
+  for (let i = 0; i < a.keys.length; i++) if (key(a.keys[i] as string) !== key(b.keys[i] as string)) return null;
   for (let i = 0; i < a.literals.length; i++) {
     const x = a.literals[i] as { value: string; matcher: string };
     const y = b.literals[i] as { value: string; matcher: string };
     if (x.matcher !== y.matcher) return null;
   }
-  const changed = a.literals.findIndex((x, i) => x.value !== (b.literals[i] as { value: string }).value);
+  const changed = a.literals.findIndex((x, i) => {
+    const y = (b.literals[i] as { value: string }).value;
+    return x.value !== y && (folded === undefined || !folded.same(x.value, y));
+  });
   return changed === -1 ? null : (a.literals[changed] as { matcher: string }).matcher;
 }
+
+/** A mask key (`kind:text`) with its text folded; the kind and the expected-value placeholder stay as they are. */
+const foldedKey =
+  (fold: (text: string) => string) =>
+  (key: string): string => {
+    const colon = key.indexOf(":");
+    return colon === -1 ? key : `${key.slice(0, colon + 1)}${fold(key.slice(colon + 1))}`;
+  };
 
 /**
  * Whether the diff changes a source file: a JavaScript, TypeScript or Python file (by extension) that is not a test
@@ -515,19 +665,36 @@ export function changesSource(diff: readonly DiffFile[]): boolean {
  * with only literals inside the expected-value arguments of assertions changed (the arguments of `toBe(…)`,
  * `toEqual(…)` and the other matchers, the arguments after the first of node:assert's `assert.equal(…)` family and of
  * unittest's `assertEqual(…)` family, and the operand after `==` in a Python `assert`), at least one of them differs,
- * and the diff also changes a source file. One `warn` finding per test, at the head path and line, in modes block and
- * warn. The detail names the matcher, never the literal.
+ * and the diff also changes a source file. A pair whose base and head paths have different test stems and whose head
+ * file is new to the pair (`headNewToPair`: the diff adds it, or renames the pair's base file to it) that does not
+ * count as written is compared again with the tokens of both bodies folded one by one (`stemFold`), so the stem's
+ * spellings renamed with the file do not hide the edit. In that second comparison the expected literals are read as written, not folded, and one
+ * whose two values differ only by which stem they name, in the same shape (`stemLiteralSame`), is not an edited value, so a rename of the stem in prose
+ * (`"# Pharn CI"` to `"# Pharn Gate"`) is not reported. The second comparison can only add a finding. Neither body may reach
+ * `MAX_TEST_BODY_CHARS`. One finding per test, at the head path and line, at the mode's level: `block` in mode `block`,
+ * `warn` in mode `warn`. The detail names the matcher, never the literal.
  */
-export function detectTI07(match: Pick<TestMatch, "pairs">, diff: readonly DiffFile[]): TestIntegritySignal[] {
+export function detectTI07(
+  match: Pick<TestMatch, "pairs">,
+  diff: readonly DiffFile[],
+  mode: "block" | "warn",
+): TestIntegritySignal[] {
   if (!changesSource(diff)) return [];
+  const foldOf = stemFolds(headNewToPair(diff));
   const found: TestIntegritySignal[] = [];
-  for (const { headPath, base, head } of match.pairs) {
+  for (const { basePath, headPath, base, head } of match.pairs) {
+    if (base.body.length >= MAX_TEST_BODY_CHARS || head.body.length >= MAX_TEST_BODY_CHARS) continue;
     const language = coverageSourceLanguage(headPath) === "python" ? "py" : "js";
-    const matcher = editedMatcher(base, head, language);
+    let matcher = editedMatcher(base.body, head.body, language);
+    const folds = matcher === null ? foldOf(basePath, headPath) : null;
+    if (folds !== null) {
+      // A string or regex literal that differs only by the stem, in prose (`"# Pharn CI"`), is not the edited value.
+      matcher = editedMatcher(base.body, head.body, language, { fold: folds.body, same: folds.literal });
+    }
     if (matcher === null) continue;
     found.push({
       id: "TI07",
-      severity: "warn",
+      severity: mode,
       path: headPath,
       line: head.line,
       detail: expectedValueEditedDetail(fullTestName(head), matcher),

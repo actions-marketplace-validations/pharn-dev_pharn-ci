@@ -1,11 +1,13 @@
 {
-  "name": "@pharn-ci/cli",
-  "version": "0.12.0",
-  "description": "pharn-ci command line: check diff coverage and agent setup locally.",
+  "name": "@pharn-guard/cli",
+  "version": "0.18.0",
+  "description": "pharn-guard command line: check diff coverage and agent setup locally.",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "bin": {
+    "pharn-guard": "./dist/index.js",
+    "pharn-gate": "./dist/index.js",
     "pharn-ci": "./dist/index.js"
   },
   "files": [
@@ -19,7 +21,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"
   },
   "devDependencies": {
-    "@pharn-ci/core": "workspace:*",
-    "@pharn-ci/node-io": "workspace:*"
+    "@pharn-guard/core": "workspace:*",
+    "@pharn-guard/node-io": "workspace:*"
   }
 }

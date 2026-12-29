@@ -1,5 +1,11 @@
 import { codeSpan, type Message, type MessageCode } from "../report.js";
-import { DEPENDENCY_SOURCE_LIMITS } from "../testSources.js";
+import {
+  DEPENDENCY_BESIDE_LIMITS,
+  DEPENDENCY_SOURCE_LIMITS,
+  MAX_INCLUDE_DEPTH,
+  REQUIREMENT_FILE_LIMITS,
+} from "../testSources.js";
+import { isYarnRc } from "./paths.js";
 import type { DependencySignal, DependencySignalId } from "./types.js";
 
 /** The most locations or paths one dependency message names; the rest are counted. */
@@ -7,14 +13,22 @@ const NAMED = 10;
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
-/** Up to 10 `path:line` code spans (or paths), then `+N more`. */
+/**
+ * Up to 10 `path:line` code spans (or paths), each place once, then `+N more` for the other places. The findings come
+ * sorted by path and line, so a place is compared with the one before it and only the named ones are built as text.
+ */
 function locations(signals: readonly DependencySignal[]): string {
-  const named = signals
-    .slice(0, NAMED)
-    .map((s) => codeSpan(s.line === null ? s.path : `${s.path}:${s.line}`))
-    .join(", ");
-  const more = signals.length - NAMED;
-  return more > 0 ? `${named}, +${more} more` : named;
+  const named: string[] = [];
+  let places = 0;
+  let last: DependencySignal | undefined;
+  for (const s of signals) {
+    if (last !== undefined && s.path === last.path && s.line === last.line) continue;
+    last = s;
+    places++;
+    if (places <= NAMED) named.push(codeSpan(s.line === null ? s.path : `${s.path}:${s.line}`));
+  }
+  const more = places - NAMED;
+  return more > 0 ? `${named.join(", ")}, +${more} more` : named.join(", ");
 }
 
 /** The text of the one message a signal id adds; `min` is the threshold D02 and D03 used. */
@@ -77,15 +91,28 @@ export function lookupUnavailableMessage(counts: { unanswered: number; overCap: 
 
 const mib = (bytes: number) => `${bytes / 1_048_576} MiB`;
 
+/** A file that could not be read. `included`: it was read for what requirements files include, under caps of its own. */
+interface UnreadFile {
+  path: string;
+  reason: string;
+  included?: boolean;
+  /** It is a symbolic link, and the change is behind it. */
+  linked?: boolean;
+}
+
 /** The cap a file went past, after its reason; empty for a reason that is no cap. */
-function capWords(reason: string): string {
+function capWords({ path, reason, included = false }: UnreadFile): string {
+  const settings = isYarnRc(path);
+  const ownLimits = included ? REQUIREMENT_FILE_LIMITS : DEPENDENCY_SOURCE_LIMITS;
+  const limits = settings ? DEPENDENCY_BESIDE_LIMITS : ownLimits;
+  const of = settings ? "settings files" : included ? "included requirements files" : "one side";
   switch (reason) {
     case "too-large":
-      return `: over the ${mib(DEPENDENCY_SOURCE_LIMITS.fileBytes)} cap for one file`;
+      return `: over the ${mib(limits.fileBytes)} cap for one ${settings ? "settings file" : "file"}`;
     case "over-total-cap":
-      return `: past the ${mib(DEPENDENCY_SOURCE_LIMITS.totalBytes)} cap for one side`;
+      return `: past the ${mib(limits.totalBytes)} cap for ${of}`;
     case "over-file-cap":
-      return `: past the ${DEPENDENCY_SOURCE_LIMITS.files}-file cap for one side`;
+      return `: past the ${limits.files}-file cap for ${of}${included ? `, or more than ${MAX_INCLUDE_DEPTH} includes deep` : ""}`;
     default:
       return "";
   }
@@ -96,18 +123,19 @@ function capWords(reason: string): string {
  * reason and, past a cap, the cap. An error (CORE-100) when any file's reason is one the pull request can cause (it is
  * unparsable, over a cap, binary, missing at its revision or an unsafe path), so a file the check could not read never
  * passes where the same file read would block; a warning only when every file is `unavailable` (git could not read
- * that side at all, which is the runner's doing, not the pull request's).
+ * that side at all, which is the runner's doing, not the pull request's). A `.yarnrc.yml` is named for the lockfile it
+ * renames (yarnRc.ts), which the last sentence explains.
  */
-export function checkIncompleteMessage(unread: readonly { path: string; reason: string }[]): Message {
+export function checkIncompleteMessage(unread: readonly UnreadFile[]): Message {
   const n = unread.length;
   const named = unread
     .slice(0, NAMED)
-    .map((file) => `${codeSpan(file.path)} (${file.reason}${capWords(file.reason)})`)
+    .map((file) => `${codeSpan(file.path)} (${file.reason}${capWords(file)})`)
     .join(", ");
   const more = n - NAMED;
   return {
     level: unread.every((file) => file.reason === "unavailable") ? "warn" : "error",
     code: "DEPENDENCY_CHECK_INCOMPLETE",
-    text: `${n} manifest or lockfile ${plural(n, "file", "files")} could not be read, so dependency safety did not check ${plural(n, "it", "them")}: ${named}${more > 0 ? `, +${more} more` : ""}.`,
+    text: `${n} manifest or lockfile ${plural(n, "file", "files")} could not be read, so dependency safety did not check ${plural(n, "it", "them")}: ${named}${more > 0 ? `, +${more} more` : ""}.${unread.some((file) => isYarnRc(file.path)) ? " A `.yarnrc.yml` named here gives yarn's lockfile another name, or may: keep the lockfile in `yarn.lock`, the only name the check reads, and each entry of a catalog on a line of its own." : ""}${unread.some((file) => file.linked) ? " A manifest, lockfile or settings file named here is a symbolic link, and the check does not read what it leads to: commit the file itself under its own name." : ""}`,
   };
 }

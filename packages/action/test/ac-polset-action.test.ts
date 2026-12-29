@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 import { withoutFix } from "../../core/test/without-fix.js";
@@ -35,7 +35,7 @@ let dir: string;
 
 beforeAll(() => {
   // realpath: on macOS tmpdir() is behind a symlink, while git reports physical paths.
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-polset-action-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-polset-action-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   const put = (path: string, text: string) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -258,9 +258,14 @@ describe("action: policy mode reads the committed agent settings files", () => {
 
     // CORE-143: the batch git runner is a required dep, so the "no batch git runner" case left with its fallback.
 
-    // No policy: nothing is gathered, nothing is said.
+    // No policy: the policy reader gathers nothing, nothing is said. CORE-627: the stale-instruction check reads the
+    // settings files' hook commands with or without a policy, in a batch call of its own, when the diff can make a
+    // hook stale (the golden diff deletes and renames files). So without a policy the nested file is requested by
+    // that reader alone: one batch check, where the policy run makes the policy reader's too.
     const never = await harnessRun({ policy: "never" });
     expect(newCodes(never.report)).toEqual([]);
-    expect(naming(never.calls, NESTED), "no policy: no cat-file request names the nested file").toEqual([]);
+    const checks = (calls: Call[]) => naming(calls, NESTED).filter((c) => c.args.includes("--batch-check"));
+    expect(checks(local.calls), "control: the policy run requests the nested file in two readers").toHaveLength(2);
+    expect(checks(never.calls), "no policy: only the stale reader requests the nested file").toHaveLength(1);
   }, 120_000);
 });

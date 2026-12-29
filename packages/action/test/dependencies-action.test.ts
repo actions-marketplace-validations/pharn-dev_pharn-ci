@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sideFiles } from "../../core/test/dependencies-helpers.js";
 import { expectValidReport } from "../../core/test/schema.js";
@@ -36,7 +36,7 @@ function commitSide(side: "base" | "head", message: string, date: string) {
 }
 
 beforeAll(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-deps-action-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-deps-action-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   sh("init", "-q", "-b", "main");
   sh("config", "user.email", "test@example.com");
@@ -81,7 +81,7 @@ async function actionRun(inputs: Record<string, string>, options: { fail?: boole
       sha: headSha,
       payload: { pull_request: { number: 7, base: { sha: baseSha }, head: { sha: headSha } } },
     } as never,
-    inputs: { policy: "never", upload: "never", comment: "false", ...inputs },
+    inputs: { policy: "never", comment: "false", ...inputs },
     files: options.config === undefined ? {} : { "/home/runner/work/demo/demo/.pharn/ci.yml": options.config },
   });
   const calls: Array<{ url: string; init: RequestInit }> = [];
@@ -142,7 +142,7 @@ describe("action: dependency safety", { timeout: 120_000 }, () => {
     ]);
     expect(report.verdict).toBe("fail");
     expect(h.infos).toContain(
-      "pharn-ci: looking up 7 added packages in the public registries (registry.npmjs.org, api.npmjs.org, pypi.org); only package names are sent",
+      "pharn-guard: looking up 7 added packages in the public registries (registry.npmjs.org, api.npmjs.org, pypi.org); only package names are sent",
     );
   });
 
@@ -166,7 +166,7 @@ describe("action: dependency safety", { timeout: 120_000 }, () => {
     const { run } = await import("../src/run.js");
     const h = harness({ inputs: { dependencies: "always" } });
     await run(h.deps);
-    expect(h.failed).toEqual(['pharn-ci: dependencies must be one of: auto, lookup, never (got "always")']);
+    expect(h.failed).toEqual(['pharn-guard: dependencies must be one of: auto, lookup, never (got "always")']);
   });
 });
 

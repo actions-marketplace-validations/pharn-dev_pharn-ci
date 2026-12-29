@@ -12,6 +12,8 @@ export {
   loadConfig,
   loadConfigInUse,
   readConfigFileAt,
+  type UncommittedConfig,
+  uncommittedConfig,
 } from "./configFile.js";
 export { type CoverageReadDeps, type ReadCoverageFilesOptions, readCoverageFiles } from "./coverage.js";
 export { discoverCoverage, type ReadDiscoveredCoverageOptions, readDiscoveredCoverage } from "./discovery.js";
@@ -21,6 +23,7 @@ export {
   type GatherSourcesOptions,
   gatherPolicyFileBase,
   gatherSources,
+  gatherSpecTestSources,
   type HeadCheckout,
   headIsInBase,
 } from "./gatherSources.js";
@@ -50,9 +53,26 @@ export {
   type PythonSpawnOptions,
   spawnPython,
 } from "./pythonIndex.js";
-export { PYTHON_BOOTSTRAP, PYTHON_INDEX_SCRIPT } from "./pythonIndexScript.js";
-export { indexPythonTestSources } from "./pythonSources.js";
+export { PYTHON_BOOTSTRAP, PYTHON_INDEX_SCRIPT, pythonProgramInput } from "./pythonIndexScript.js";
+export { indexPythonSources, indexPythonTestSources, type PythonIndexer } from "./pythonSources.js";
 export { diffEnds, type Revisions, type RunRevisions, runRevisions } from "./revisions.js";
+export { alignRootCoverageFiles } from "./rootCoverageAtHead.js";
+export { readSiblingManifests } from "./siblingManifests.js";
 export { readStaleInstructionSources, type StaleInstructionGitDeps } from "./staleInstructions.js";
 export { type FileStamp, fileStamp } from "./stamp.js";
+export { readSwapReport, type SwapReportDeps, swapReportParentsReal } from "./swapReport.js";
+export {
+  addSwapTree,
+  linkSwapDependencies,
+  packageDirs,
+  removeSwapTree,
+  runGitWorktree,
+  runSwapCommand,
+  type SwapCommandEnd,
+  type SwapTree,
+  swapPythonPath,
+  writeFileReplacing,
+  writeSwapFiles,
+} from "./swapTree.js";
+export { readTaskContractFile } from "./taskContractFile.js";
 export { type ReadTestSourcesOptions, readTestSources } from "./testSources.js";

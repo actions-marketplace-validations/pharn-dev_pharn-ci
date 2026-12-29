@@ -1,9 +1,10 @@
 # Secrets in agent configs
 
 Check A7 reads the machine-readable agent config files the inventory finds (`.mcp.json`, `.cursor/mcp.json`,
-`.vscode/mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`,
-`.gemini/settings.json`, `opencode.json`, `.aider.conf.yml`, the files under `.claude/hooks/`, and the `.json`, `.yaml`
-and `.yml` files under `.continue/rules/`) and looks for committed secrets. The Markdown kinds (instructions, rules,
+`.vscode/mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.codex/config.toml`, `.codex/hooks.json`,
+`*.toml` files under `.codex/agents/`, `*.rules` files under `.codex/rules/`, `.gemini/settings.json`, `opencode.json`,
+`.aider.conf.yml`, the files under `.claude/hooks/`, and the `.json`, `.yaml` and `.yml` files under
+`.continue/rules/`) and looks for committed secrets. The Markdown kinds (instructions, rules,
 skills, commands) are never read by A7 (P07 reads the instruction kinds under an org policy; see
 [Policy mode: agent instruction files](../what-it-proves.md#policy-mode-agent-instruction-files); the
 [stale-instruction check](stale-instructions.md) reads their code spans, links and imports). It reads the committed text at `HEAD` (`git cat-file`), never the working tree and never
@@ -24,4 +25,4 @@ and nothing is read. What the scan misses is in
 [docs/LIMITS.md](../LIMITS.md#secrets-in-agent-configs).
 
 The shapes and the redaction helpers (`findSecretSpans`, `redactSecrets`, `truncateUtf8`, `redactMessage`,
-`MESSAGE_MAX_BYTES`) are internal to pharn-ci: `@pharn-ci/core` is a private workspace package and is not published.
+`MESSAGE_MAX_BYTES`) are internal to pharn-guard: `@pharn-guard/core` is a private workspace package and is not published.

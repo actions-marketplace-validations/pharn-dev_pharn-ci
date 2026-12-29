@@ -48,12 +48,17 @@ after merge**, as with CODEOWNERS (since 0.12.0). This holds for `.pharn/ci.yml`
   `coverage.threshold` or turn `dependencies.lookup` on for itself.
 - The change adds it: the check runs as if there were none, on the inputs and the defaults.
 - The copy at the merge base cannot be read (a shallow checkout without the base commit, no common history, a file
-  there that is not a regular file): the check runs with no config. `CONFIG_CHANGED_IN_DIFF` is then an error, and the
-  verdict `fail`, when a threshold is in force or `test-integrity` is `block`, and a warning otherwise. Check out the
-  full history (`fetch-depth: 0`) so it can be read. A copy at the merge base that does not parse fails the step.
+  there that is not a regular file): the check runs with no config and fails with `CONFIG_BASE_UNREADABLE`, an error
+  under every threshold, `test-integrity` mode and org policy, which the accept label does not lower.
+  `CONFIG_CHANGED_IN_DIFF` still says which copy was used. On a shallow checkout, check out the full history
+  (`fetch-depth: 0`) so it can be read. A copy at the merge base that is a symbolic link or otherwise not a regular
+  file of at most 1 MiB of UTF-8 text cannot be fixed by the checkout: every change to the config fails, the change
+  that replaces the copy with a regular file included, until such a change is merged past the failing check. A copy at
+  the merge base that does not parse fails the step.
 
 `CONFIG_CHANGED_IN_DIFF` says which copy the check used, and TI14 still reports a lowered threshold or an added
-exclusion, because it applies to every later pull request once merged. To change the config and rely on the change,
+exclusion, because it applies to every later pull request once merged. TI14 compares the config's committed copies at
+the merge base and at HEAD, so an edit that exists only in the working tree does not change what it reports. To change the config and rely on the change,
 merge the config change first. The Action applies this rule on every run with a local diff; the CLI applies it when you
 pass `--base`, and without `--base` it reads the config from the working tree.
 

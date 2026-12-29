@@ -21,7 +21,7 @@ describe("cli main", () => {
   it("exits 0 when the threshold is met, and diffs against origin/main by default", async () => {
     const deps = fakeDeps(coverage);
     expect(await main(["check", "--coverage", "lcov.info", "--threshold", "71.42"], deps)).toBe(EXIT_OK);
-    expect(deps.out).toContain("## 🛡️ pharn-ci · ✅ Pass");
+    expect(deps.out).toContain("## 🛡️ Pharn Guard · ✅ Pass");
     const diff = deps.gitCalls.find((a) => a[0] === "diff");
     expect(diff).toContain("--unified=0");
     expect(diff?.at(-1)).toBe("origin/main...HEAD");
@@ -44,10 +44,19 @@ describe("cli main", () => {
       ["rev-parse", "--verify", "--quiet", "--end-of-options", "topic/-x^{commit}"],
       [
         "diff",
+        "--no-relative",
+        "-O/dev/null",
         "--unified=0",
+        "--inter-hunk-context=0",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--ignore-submodules=none",
+        "--diff-algorithm=myers",
+        "--indent-heuristic",
         "--find-renames",
+        "-l1000",
         "--src-prefix=a/",
         "--dst-prefix=b/",
         "--end-of-options",
@@ -113,6 +122,9 @@ describe("cli main", () => {
     ],
     // `--base=-x`: parseArgs refuses the two-token `--base -x` as an ambiguous option argument.
     [["check", "--coverage", "x", "--base=-x"], '--base "-x" must not start with "-"'],
+    // CORE-1250: a blank --swap-report was read as no swap report at all, a silent no-op, unlike pharn-guard test.
+    [["check", "--coverage", "x", "--swap-report", ""], "--swap-report must not be empty"],
+    [["check", "--coverage", "x", "--swap-report=  "], "--swap-report must not be empty"],
   ])("exits 2 for %j", async (argv, message) => {
     const deps = fakeDeps({});
     expect(await main(argv, deps)).toBe(EXIT_ERROR);
@@ -160,7 +172,7 @@ describe("cli main", () => {
   it("prints help and version", async () => {
     const help = fakeDeps({});
     expect(await main(["--help"], help)).toBe(EXIT_OK);
-    expect(help.out).toContain("pharn-ci check");
+    expect(help.out).toContain("pharn-guard check");
     const version = fakeDeps({});
     expect(await main(["-v"], version)).toBe(EXIT_OK);
     expect(version.out).toMatch(/^\d+\.\d+\.\d+\n$/);
@@ -173,7 +185,7 @@ describe("cli end to end against a real git repo", () => {
 
   beforeAll(() => {
     // realpath: on macOS tmpdir() is behind a symlink, while git and coverage tools report physical paths.
-    dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-e2e-")));
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-e2e-")));
     sh("init", "-q", "-b", "main");
     sh("config", "user.email", "test@example.com");
     sh("config", "user.name", "test");

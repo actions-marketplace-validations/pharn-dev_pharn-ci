@@ -20,15 +20,24 @@ const SIGNAL_KINDS: Record<string, string> = Object.fromEntries([
   ...ids("TI08 TI12 TI15 TI16 P02 P03 P04 P05 P06 P08 P11 D04").map((id) => [id, "request-review"]),
   ...range("PI", 1, 5).map((id) => [id, "request-review"]),
   ["P14", "split-pr"],
+  // CORE-470 (L3.3): P15 asks for a test the fix pull request adds or changes.
+  ["P15", "add-test"],
+  // CORE-477: P16 asks a person which task it is, so an agent is not told to invent one.
+  ["P16", "request-review"],
+  // CORE-475: SC02 asks for the test a criterion of the task contract names to run and pass.
+  ["SC02", "add-test"],
+  // CORE-476: SC03 asks for the paths outside the task contract's scope to leave the pull request.
+  ["SC03", "split-pr"],
   ...ids("D01 D02 D03 D05").map((id) => [id, "remove-dependency"]),
   ...ids("SI01 SI02 SI03 SI04 P01 P07 P10").map((id) => [id, "none"]),
 ]);
 
-/** The message code of a signal id: TEST_INTEGRITY_<id>, POLICY_<id>, INJECTION_<id>, SETUP_STALE_<id>, DEPENDENCY_<id>. */
+/** The message code of a signal id: TEST_INTEGRITY_<id>, POLICY_<id>, INJECTION_<id>, SETUP_STALE_<id>, TASK_CONTRACT_<id>, DEPENDENCY_<id>. */
 function messageCodeOf(id: string): string {
   if (id.startsWith("TI")) return `TEST_INTEGRITY_${id}`;
   if (id.startsWith("PI")) return `INJECTION_${id}`;
   if (id.startsWith("SI")) return `SETUP_STALE_${id}`;
+  if (id.startsWith("SC")) return `TASK_CONTRACT_${id}`;
   if (id.startsWith("P")) return `POLICY_${id}`;
   return `DEPENDENCY_${id}`;
 }
@@ -43,7 +52,23 @@ const OPERATIONAL = ids(
     "INJECTION_TEXT_TRUNCATED JUNIT_NOT_FOUND JUNIT_INVALID JUNIT_TOO_LARGE FLAKY_QUARANTINED_FAILURES " +
     "DEPENDENCY_LOOKUP_UNAVAILABLE DEPENDENCY_CHECK_INCOMPLETE " +
     // CORE-118 (R5.1): the org policy held keys this version does not know; the fix is a newer pin, not a code change.
-    "POLICY_KEYS_UNKNOWN",
+    "POLICY_KEYS_UNKNOWN " +
+    // CORE-408: the fix is to the checkout or the base copy of the config, like DIFF_UNAVAILABLE.
+    "CONFIG_BASE_UNREADABLE " +
+    // CORE-603: an info message naming the vendored files no test-integrity signal read; there is nothing to fix.
+    "TEST_INTEGRITY_VENDORED_SKIPPED " +
+    // upload-drop-changes-2: an info message that the upload left out `changes`; there is nothing to fix.
+    "UPLOAD_CHANGES_OMITTED " +
+    // The fix is to .gitattributes or the file's encoding, so the scan can read the text.
+    "INJECTION_TEXT_UNSCANNED " +
+    // CORE-786: the swap check's result note and its unusable report file; the fix is to read the tests, or the workflow.
+    "SWAP_CHECK_RESULT SWAP_REPORT_UNUSABLE " +
+    // CORE-473: a task contract that could not be read; the fix is to the description, the file or the job's permissions.
+    "TASK_CONTRACT_UNUSABLE TASK_CONTRACT_UNAVAILABLE " +
+    // CORE-475: the tests of a contract's criteria were not looked up; the fix is to the workflow or the contract.
+    "TASK_CONTRACT_TESTS_NOT_CHECKED " +
+    // CORE-476: the changed paths were not compared; the fix is to the contract or the checkout.
+    "TASK_CONTRACT_SCOPE_NOT_CHECKED",
 );
 
 /** The kind of every message code, from the SPEC's Data section. */
@@ -52,6 +77,9 @@ const MESSAGE_KINDS: Record<string, string> = Object.fromEntries([
   ["TESTS_NOT_EXERCISING_CHANGES", "add-test"],
   ["TEST_FILES_DELETED", "restore-test"],
   ["CONFIG_CHANGED_IN_DIFF", "request-review"],
+  // CORE-476: only a reviewer can approve a task contract, or take an approval back.
+  ["TASK_CONTRACT_APPROVAL_UNUSABLE", "request-review"],
+  ["TASK_CONTRACT_APPROVAL_IGNORED", "request-review"],
   ["COVERAGE_FILE_TRACKED", "request-review"],
   ...range("AGENT_CONFIG_SECRET_S", 1, 11).map((code) => [code, "request-review"]),
   ...Object.entries(SIGNAL_KINDS).map(([id, kind]) => [messageCodeOf(id), kind]),
@@ -118,7 +146,7 @@ describe("fix hints: the kind of every code and signal id", () => {
       ],
       "request-review",
     );
-    expectKind(["DIFF_COVERAGE_BELOW_THRESHOLD", "TESTS_NOT_EXERCISING_CHANGES"], "add-test");
+    expectKind(["DIFF_COVERAGE_BELOW_THRESHOLD", "TESTS_NOT_EXERCISING_CHANGES", "P15", "POLICY_P15"], "add-test");
     expectKind(["P14"], "split-pr");
     expectKind(ids("D01 D02 D03 D05"), "remove-dependency");
     expectKind([...ids("SI01 SI02 SI03 SI04 P01 P07 P10"), ...OPERATIONAL], "none");

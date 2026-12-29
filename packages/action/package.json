@@ -1,7 +1,7 @@
 {
-  "name": "@pharn-ci/action",
-  "version": "0.12.0",
-  "description": "pharn-ci GitHub Action: diff coverage gate, agent setup inventory, sticky PR comment.",
+  "name": "@pharn-guard/action",
+  "version": "0.18.0",
+  "description": "pharn-guard GitHub Action: diff coverage gate, agent setup inventory, sticky PR comment.",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
     "@actions/github": "^9.1.1"
   },
   "devDependencies": {
-    "@pharn-ci/core": "workspace:*",
-    "@pharn-ci/node-io": "workspace:*"
+    "@pharn-guard/core": "workspace:*",
+    "@pharn-guard/node-io": "workspace:*"
   }
 }

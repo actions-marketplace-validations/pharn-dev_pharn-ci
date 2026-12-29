@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sideFiles } from "../../core/test/dependencies-helpers.js";
 import { expectValidReport } from "../../core/test/schema.js";
@@ -37,7 +37,7 @@ function privateLockfile(text: string): string {
 }
 
 beforeAll(() => {
-  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-ci-d05-allow-")));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pharn-guard-d05-allow-")));
   const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   const write = (side: "base" | "head") => {
     for (const file of sideFiles(`${CASE}${side}`)) {
@@ -90,7 +90,7 @@ describe("an allowed private registry host through the adapters", { timeout: 120
         sha: headSha,
         payload: { pull_request: { number: 7, base: { sha: baseSha }, head: { sha: headSha } } },
       } as never,
-      inputs: { policy: "never", upload: "never", comment: "false", "dependency-allowed-hosts": HOST },
+      inputs: { policy: "never", comment: "false", "dependency-allowed-hosts": HOST },
       files: { [`${WORKSPACE}/coverage/lcov.info`]: "SF:src/index.ts\nDA:1,1\nend_of_record\n" },
     });
     Object.assign(h.deps, {

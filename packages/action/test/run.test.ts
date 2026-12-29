@@ -5,7 +5,7 @@ import { BOT, fixture, type Harness, harness, PR_CONTEXT, SCOPE, WORKSPACE } fro
 
 /** The fixed logo line (pr-comment-logo-2) that opens the rendering; core's logoMarkup() is not exported. */
 const LOGO =
-  '<img src="https://raw.githubusercontent.com/pharn-dev/pharn-ci/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">';
+  '<img src="https://raw.githubusercontent.com/pharn-dev/pharn-guard/515998146a22a1886341d94236e4138e1777c13a/docs/assets/pharn-logo.svg" alt="pharn" width="48" height="48">';
 
 /** The verdict heading the renderer writes, from a fixed map so the test does not reuse the renderer's own code. */
 const HEADING: Record<string, string> = { pass: "✅ Pass", warn: "⚠️ Warn", fail: "❌ Fail" };
@@ -17,17 +17,17 @@ describe("action run", () => {
 
     expect(report?.verdict).toBe("fail");
     expect(h.outputs).toEqual({
-      "report-path": "/tmp/runner/pharn-ci/report.json",
+      "report-path": "/tmp/runner/pharn-gate/report.json",
       verdict: "fail",
       "diff-coverage": "71.43",
     });
-    expect(JSON.parse(h.written["/tmp/runner/pharn-ci/report.json"] as string)).toEqual(report);
-    expect(h.summary[0]).toContain(`## 🛡️ pharn-ci · ${HEADING.fail}`);
+    expect(JSON.parse(h.written["/tmp/runner/pharn-gate/report.json"] as string)).toEqual(report);
+    expect(h.summary[0]).toContain(`## 🛡️ Pharn Guard · ${HEADING.fail}`);
     expect(h.comments).toHaveLength(1);
     expect(
-      h.comments[0]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ pharn-ci · ${HEADING.fail}`),
+      h.comments[0]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ Pharn Guard · ${HEADING.fail}`),
     ).toBe(true);
-    expect(h.failed).toEqual(["pharn-ci: Diff coverage 71.43% is below the threshold of 80%."]);
+    expect(h.failed).toEqual(["pharn-guard: Diff coverage 71.43% is below the threshold of 80%."]);
   });
 
   it("diffs locally against the PR base sha when history is available", async () => {
@@ -56,7 +56,7 @@ describe("action run", () => {
     expect(report?.verdict).toBe("fail");
     expect(report?.messages[0]?.code).toBe("DIFF_UNAVAILABLE");
     expect(report?.messages[0]?.text).toContain(
-      "pull_request_target cannot be measured safely: run pharn-ci on pull_request",
+      "pull_request_target cannot be measured safely: run Pharn Guard on pull_request",
     );
     expect(h.gitCalls.filter((a) => a[0] === "diff")).toEqual([]);
   });
@@ -82,15 +82,30 @@ describe("action run", () => {
     await run(h.deps);
     expect(h.gitCalls.find((a) => a[0] === "diff")).toEqual([
       "diff",
+      "--no-relative",
+      "-O/dev/null",
       "--unified=0",
+      "--inter-hunk-context=0",
       "--no-color",
       "--no-ext-diff",
+      "--no-textconv",
+      "--submodule=short",
+      "--ignore-submodules=none",
+      "--diff-algorithm=myers",
+      "--indent-heuristic",
       "--find-renames",
+      "-l1000",
       "--src-prefix=a/",
       "--dst-prefix=b/",
       "--end-of-options",
       `${"a".repeat(40)}...HEAD`,
     ]);
+  });
+
+  it("lists the tracked files from the repository root, as the CLI does (CORE-1249)", async () => {
+    const h = harness();
+    await run(h.deps);
+    expect(h.gitCalls.find((a) => a[0] === "ls-files")).toEqual(["ls-files", "-z", "--full-name", "--", ":/"]);
   });
 
   it("lets the require-agent-setup input turn setup.require on but not off, and empty fall back to it", async () => {
@@ -146,13 +161,13 @@ describe("action run", () => {
     await run(h.deps);
     await run(h.deps);
     expect(h.comments).toHaveLength(2);
-    expect(h.comments[1]?.body).toContain(`## 🛡️ pharn-ci · ${HEADING.pass}`);
+    expect(h.comments[1]?.body).toContain(`## 🛡️ Pharn Guard · ${HEADING.pass}`);
     expect(h.apiCalls.filter((c) => c.startsWith("create"))).toEqual([]);
     expect(h.apiCalls.filter((c) => c.startsWith("update"))).toEqual(["update 2", "update 2"]);
   });
 
   it("never takes over a marker comment written by someone else", async () => {
-    const forged = `${COMMENT_MARKER}\n## ✅ pharn-ci: pass`;
+    const forged = `${COMMENT_MARKER}\n## ✅ pharn-guard: pass`;
     const quoted = `> earlier report\n${COMMENT_MARKER}`;
     const h = harness({
       inputs: { threshold: "80" },
@@ -167,7 +182,7 @@ describe("action run", () => {
     expect(h.comments[0]?.body).toBe(forged);
     expect(h.comments[1]?.body).toBe(quoted);
     expect(
-      h.comments[2]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ pharn-ci · ${HEADING.fail}`),
+      h.comments[2]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ Pharn Guard · ${HEADING.fail}`),
     ).toBe(true);
   });
 
@@ -204,7 +219,7 @@ describe("action run", () => {
     expect(commentCalls(h)).toEqual(["list 7", "create 7", "list 7", "delete 100", "update 50"]);
     expect(ownMarkerComments(h).map((c) => c.id)).toEqual([50]);
     expect(
-      h.comments[0]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ pharn-ci · ${HEADING.fail}`),
+      h.comments[0]?.body?.startsWith(`${COMMENT_MARKER}\n${SCOPE}\n${LOGO}\n\n## 🛡️ Pharn Guard · ${HEADING.fail}`),
     ).toBe(true);
     expect(h.warnings).toEqual([]);
 
@@ -264,13 +279,13 @@ describe("action run", () => {
     const undeletable = harness({ racingComments: racing, deleteError: new Error("Not Found") });
     expect((await run(undeletable.deps))?.verdict).toBe("pass");
     expect(undeletable.failed).toEqual([]);
-    expect(undeletable.warnings).toEqual(["could not delete duplicate pharn-ci comment 100: Not Found"]);
+    expect(undeletable.warnings).toEqual(["could not delete duplicate Pharn Guard comment 100: Not Found"]);
     expect(commentCalls(undeletable)).toEqual(["list 7", "create 7", "list 7", "delete 100", "update 50"]);
 
     const unlisted = harness({ racingComments: racing, relistError: new Error("rate limited") });
     expect((await run(unlisted.deps))?.verdict).toBe("pass");
     expect(unlisted.failed).toEqual([]);
-    expect(unlisted.warnings).toEqual(["could not remove duplicate pharn-ci comments: rate limited"]);
+    expect(unlisted.warnings).toEqual(["could not remove duplicate Pharn Guard comments: rate limited"]);
     expect(commentCalls(unlisted)).toEqual(["list 7", "create 7", "list 7"]);
   });
 
@@ -285,7 +300,7 @@ describe("action run", () => {
     expect(h.posted.length).toBeGreaterThan(0);
     for (const posted of h.posted) expect(posted.length).toBeLessThanOrEqual(65_536);
     expect(body.startsWith(COMMENT_MARKER)).toBe(true);
-    expect(body).toContain(`## 🛡️ pharn-ci · ${HEADING[report?.verdict ?? ""]}`);
+    expect(body).toContain(`## 🛡️ Pharn Guard · ${HEADING[report?.verdict ?? ""]}`);
     for (const m of report?.messages ?? []) expect(body).toContain(`\`${m.code}\``);
     expect(body).toMatch(/_Truncated: the full report is in the job summary and report\.json\._\n$/);
     expect(h.summary[0]?.length).toBeGreaterThan(MAX_COMMENT_LENGTH);
@@ -404,7 +419,7 @@ describe("action run", () => {
     // A typo in `config:` must not silently drop a threshold held only in the config (F-08).
     const h = harness({ inputs: { config: ".pharn/c1.yml" } });
     expect(await run(h.deps)).toBeUndefined();
-    expect(h.failed).toEqual(["pharn-ci: config file not found: .pharn/c1.yml"]);
+    expect(h.failed).toEqual(["pharn-guard: config file not found: .pharn/c1.yml"]);
     expect(h.outputs).toEqual({});
     expect(h.apiCalls).toEqual([]);
   });
@@ -412,7 +427,7 @@ describe("action run", () => {
   it("fails the step when the config input names the default path and it does not exist", async () => {
     const h = harness({ inputs: { config: ".pharn/ci.yml" } });
     expect(await run(h.deps)).toBeUndefined();
-    expect(h.failed).toEqual(["pharn-ci: config file not found: .pharn/ci.yml"]);
+    expect(h.failed).toEqual(["pharn-guard: config file not found: .pharn/ci.yml"]);
   });
 
   it("runs without a config when the config input is empty and .pharn/ci.yml is absent", async () => {
@@ -432,7 +447,7 @@ describe("action run", () => {
     const h = harness({ inputs: { "coverage-file": "nope.info", threshold: "80" } });
     const report = await run(h.deps);
     expect(report?.messages[0]?.code).toBe("COVERAGE_FILE_MISSING");
-    expect(h.failed).toEqual(["pharn-ci: Coverage file not found: nope.info"]);
+    expect(h.failed).toEqual(["pharn-guard: Coverage file not found: nope.info"]);
   });
 
   it("warns when there is no base on a push without a previous commit", async () => {

@@ -170,11 +170,22 @@ describe("git timeout (F-17)", () => {
   });
 
   it("kills a git call that runs past the timeout and says so", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pharn-ci-git-timeout-"));
+    const dir = mkdtempSync(join(tmpdir(), "pharn-guard-git-timeout-"));
     dirs.push(dir);
     // `git hash-object --stdin` waits for stdin, which execFile never closes: it runs until killed.
     const io = createNodeIo(dir, { gitTimeoutMs: 100 });
     await expect(io.git(["hash-object", "--stdin"])).rejects.toThrow("git hash-object timed out after 0.1 s");
+  });
+
+  it("kills a git call that is given input after the timeout too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pharn-guard-git-timeout-"));
+    dirs.push(dir);
+    const io = createNodeIo(dir, { gitTimeoutMs: 1 });
+    // Hashing this much takes git far longer than 1 ms.
+    const input = "x".repeat(20_000_000);
+    await expect(io.gitBatch(["hash-object", "--stdin"], input)).rejects.toThrow(
+      "git hash-object timed out after 0.001 s",
+    );
   });
 
   it("defaults to two minutes", () => {

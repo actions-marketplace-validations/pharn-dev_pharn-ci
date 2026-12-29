@@ -14,7 +14,6 @@ import { withoutFix } from "./without-fix.js";
 const REPO_ROOT = "/home/runner/work/demo/demo";
 const FILE = (document: PolicyDocument): ResolvedPolicy => ({
   source: "file",
-  version: null,
   path: "policy/org.json",
   document,
 });
@@ -25,7 +24,7 @@ const sourcesOf = (files: Record<string, string>) => ({
 
 async function run(document: PolicyDocument, files: Record<string, string>): Promise<Report> {
   const core = {
-    ...(await import("@pharn-ci/core")),
+    ...(await import("@pharn-guard/core")),
     check: (await import("./text-coverage.js")).check,
   };
   const report = core.check({
@@ -34,7 +33,8 @@ async function run(document: PolicyDocument, files: Record<string, string>): Pro
     diff: { text: fixture("diff/empty.diff") },
     repoRoot: REPO_ROOT,
     threshold: null,
-    repoFiles: ["AGENTS.md", "src/a.ts", ...Object.keys(files)],
+    // CORE-825: P03 and P06 require the root unit only when the repository uses Claude Code.
+    repoFiles: ["AGENTS.md", "CLAUDE.md", "src/a.ts", ...Object.keys(files)],
     policy: FILE(document),
     policySettingsSources: sourcesOf(files),
   });
@@ -60,7 +60,7 @@ const P02_TAIL =
   ". Each is an allow rule equal to, broader than or inside a permission the org policy forbids, a defaultMode of bypassPermissions or auto, or additionalDirectories.";
 const SETTINGS_HEAD = "P02–P06 could not fully use these agent settings files: ";
 const SETTINGS_TAIL =
-  ". Claude Code skips an unparseable file or entry; pharn-ci never guesses what it meant, and a file it could not read counts against the policy.";
+  ". Claude Code skips an unparseable file or entry; Pharn Guard never guesses what it meant, and a file it could not read counts against the policy.";
 
 // CORE-140: the comment's hint is each code's fix.hint, the one advice text of the code.
 // CORE-14 follow-up: P02 to P06 each have their own hint again, with the setting or key to change.
@@ -187,7 +187,6 @@ describe("the P02–P06 and POLICY_SETTINGS_INVALID messages", { timeout: 60_000
       repoFiles: ["AGENTS.md", ".claude/settings.json"],
       diff: [],
       configPath: null,
-      ignored: [],
       settingsSources: sourcesOf(files),
     });
     expect(evaluation.violations.filter((v) => v.id === "P02")).toHaveLength(50);

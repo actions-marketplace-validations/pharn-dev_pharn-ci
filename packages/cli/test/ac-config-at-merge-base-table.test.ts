@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import type { Report } from "@pharn-ci/core";
+import type { Report } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 import { requiredDeps, type StreamedFake } from "../../node-io/test/required-deps.js";
@@ -54,7 +54,9 @@ function repo(s: Scenario) {
     if (args[0] === "diff") return s.diff;
     return "";
   };
-  const fake = fakeConfigGit({ files: s.base, ...(s.noMergeBase ? { noMergeBase: true } : {}) }, fallback);
+  // The committed HEAD tree holds the scenario's head copy (CORE-426), so TI14 reads both committed copies.
+  const headFiles: Record<string, BaseEntry> = s.head === null ? {} : { [CONFIG]: s.head };
+  const fake = fakeConfigGit({ files: s.base, headFiles, ...(s.noMergeBase ? { noMergeBase: true } : {}) }, fallback);
   const files = new Map<string, string>([[resolve(REPO_ROOT, "coverage/lcov.info"), fixture("coverage.info")]]);
   if (s.head !== null) files.set(resolve(REPO_ROOT, CONFIG), s.head);
   return { ...fake, readFile: async (path: string) => files.get(path) ?? null };
@@ -69,7 +71,6 @@ async function actionReport(state: State, threshold: boolean, mode: Mode): Promi
     "test-integrity": mode,
     comment: "false",
     policy: "never",
-    upload: "never",
   };
   const written = new Map<string, string>();
   const outputs: Record<string, string> = {};
@@ -151,7 +152,8 @@ function expected(state: State, threshold: boolean, mode: Mode) {
   const configLevel = state === "untouched" ? null : state === "unreadable" && gated ? "error" : "warn";
   // Every cell warns at least once: no test file exercises the two changed sources (TESTS_NOT_EXERCISING_CHANGES).
   let verdict: string;
-  if (threshold) verdict = "fail";
+  // CORE-408: an unreadable base copy is a CONFIG_BASE_UNREADABLE error under every threshold and mode, so it fails.
+  if (threshold || state === "unreadable") verdict = "fail";
   else if (ti14 && mode === "block") verdict = "fail";
   else verdict = "warn";
   return {
@@ -202,6 +204,12 @@ describe("CORE-95: the config the change edits is read at the merge base", () =>
             }
             if (state === "added") expect(text, at).toContain("`.pharn/ci.yml` is new in this change");
             if (state === "unreadable") expect(text, at).toContain("`fetch-depth: 0`");
+            const codes: string[] = report.messages.map((m) => m.code);
+            const unreadable = report.messages.filter((m) => (m.code as string) === "CONFIG_BASE_UNREADABLE");
+            expect(
+              unreadable.map((m) => m.level),
+              `${at}: ${codes.join(", ")}`,
+            ).toEqual(state === "unreadable" ? ["error"] : []);
             const ti14 = report.testIntegrity.signals.filter((s) => s.id === "TI14");
             expect(
               ti14.map((s) => s.severity),

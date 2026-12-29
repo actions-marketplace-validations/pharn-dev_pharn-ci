@@ -11,9 +11,9 @@ const FIXTURES = new URL("../../../fixtures/", import.meta.url);
 const fixture = (p: string) => readFileSync(new URL(p, FIXTURES), "utf8");
 
 const WORKSPACE = "/home/runner/work/demo/demo";
-const MARKER = "<!-- pharn-ci -->";
-const SCOPE = "<!-- pharn-ci scope: CI/pharn -->";
-const OTHER_SCOPE = "<!-- pharn-ci scope: CI/lint -->";
+const MARKER = "<!-- pharn-guard -->";
+const SCOPE = "<!-- pharn-guard scope: CI/pharn -->";
+const OTHER_SCOPE = "<!-- pharn-guard scope: CI/lint -->";
 const APP_LOGIN = "pharn-app[bot]";
 
 interface StoredComment {
@@ -36,7 +36,7 @@ interface Calls {
 
 const scoped = (id: number, login: string, scope = SCOPE): StoredComment => ({
   id,
-  body: `${MARKER}\n${scope}\n## ✅ pharn-ci: pass (an earlier run)`,
+  body: `${MARKER}\n${scope}\n## ✅ pharn-guard: pass (an earlier run)`,
   user: { login },
 });
 

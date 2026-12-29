@@ -30,7 +30,7 @@ type Uniting = (
 
 describe("a file: policy's head copy cannot lower the threshold its merge-base copy set", { timeout: 60_000 }, () => {
   it("AC-4: base 90, head 50 / key deleted / coverage deleted: the threshold is 90 and coverage.threshold is recorded looser; head 95: 95 and no record", async () => {
-    const core = { ...(await import("@pharn-ci/core")), check: (await import("./text-coverage.js")).check };
+    const core = { ...(await import("@pharn-guard/core")), check: (await import("./text-coverage.js")).check };
     const applyPolicy: Uniting = core.applyPolicy;
     const base: PolicyFileBase = { kind: "document", document: { version: 1, coverage: { threshold: 90 } } };
     const raw: RawInputs = { coverageFile: "coverage/lcov.info" };
@@ -47,8 +47,8 @@ describe("a file: policy's head copy cannot lower the threshold its merge-base c
       ["head 95", { version: 1, coverage: { threshold: 95 } }, 95, false],
     ];
     for (const [name, head, threshold, recorded] of cases) {
-      const policy: ResolvedPolicy = { source: "file", version: null, path: "policy/org.json", document: head };
-      const application = applyPolicy({ config: {}, raw, resolved: resolved.inputs }, policy, base);
+      const policy: ResolvedPolicy = { source: "file", path: "policy/org.json", document: head };
+      const application = applyPolicy({ resolved: resolved.inputs }, policy, base);
       expect(application.policy, `${name}: applyPolicy returns the policy the run uses`).toBeDefined();
       expect(application.inputs.threshold, name).toBe(threshold);
       const records = application.ignored.filter((r) => r.setting === "coverage.threshold");

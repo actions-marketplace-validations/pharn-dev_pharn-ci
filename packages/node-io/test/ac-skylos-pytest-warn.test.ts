@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestSourceFile as SourceFile } from "@pharn-ci/core";
+import type { TestSourceFile as SourceFile } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import { expectValidReport } from "../../core/test/schema.js";
 
@@ -76,7 +76,7 @@ async function runCase(name: string) {
     expect(pythonTestIndex?.available, `${name}: the Python index ran`).toBe(true);
   }
 
-  const { renderMarkdown } = await import("@pharn-ci/core");
+  const { renderMarkdown } = await import("@pharn-guard/core");
   const { check } = await import("../../core/test/text-coverage.js");
   const report = check({
     version: "0.1.0",
@@ -106,7 +106,7 @@ const ALSO: Readonly<Record<string, string>> = { "always-true-matcher": "TI17" }
 describe("Skylos nine for pytest: the warn cases through check() with the real Python index", () => {
   for (const [name, id] of WARN_CASES) {
     it(
-      `AC-6: ${name} gives only ${id} at severity warn and a bold **${id}** line in the rendered Test integrity section`,
+      `AC-6: ${name} gives only ${id} (and the TI17 beside TI06) at the severity of the mode block and a bold **${id}** line in the rendered Test integrity section`,
       async () => {
         requirePython();
         const { report, markdown } = await runCase(name);
@@ -116,7 +116,8 @@ describe("Skylos nine for pytest: the warn cases through check() with the real P
         for (const signal of signals) {
           const allowed = [id, ...(also === undefined ? [] : [also])];
           expect(allowed, `${name}: ${signal.detail}`).toContain(String(signal.id));
-          expect(signal.severity, `${name}: ${signal.detail}`).toBe("warn");
+          // TI06 stays warn in mode block; TI07 and TI17 block there (ti07-ti17-block-default).
+          expect(signal.severity, `${name}: ${signal.detail}`).toBe(String(signal.id) === "TI06" ? "warn" : "block");
         }
         if (also !== undefined) {
           expect(

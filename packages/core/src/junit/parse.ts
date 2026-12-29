@@ -8,12 +8,15 @@ import { junitTestId } from "./testId.js";
  * (DOCTYPE, ENTITY) is refused whole, so no entity is ever defined or expanded.
  *
  * Read: `<testsuites>` and `<testsuite>` (nested suites too) and their `<testcase>` elements, with a `<failure>`,
- * `<error>` or `<skipped>` child. Everything else (`<properties>`, `<system-out>`, `<system-err>`, Surefire's
+ * `<error>` or `<skipped>` child, or GoogleTest's attributes for a test that did not run. Everything else (`<properties>`, `<system-out>`, `<system-err>`, Surefire's
  * `<flakyFailure>` and `<rerunFailure>`, unknown elements) is skipped, and the text of `<system-out>` and
  * `<system-err>` is never kept.
  */
 
-/** How a test case ended: no child, `<failure>`, `<error>` or `<skipped>` (an error beats a failure, both beat a skip). */
+/**
+ * How a test case ended: no child, `<failure>`, `<error>` or `<skipped>` (an error beats a failure, both beat a skip).
+ * Without a child, `status="notrun"` or `result="suppressed"` is a skip too: GoogleTest writes a disabled test so.
+ */
 export type JunitStatus = "passed" | "failed" | "error" | "skipped";
 
 /** One `<testcase>` as read. `message` is set for a failure or an error only. */
@@ -30,9 +33,24 @@ export interface JunitCase {
   status: JunitStatus;
   /**
    * For a failure or an error: its `message` attribute, else its text, cut to 8192 UTF-16 code units as it is read. Not
-   * redacted here: the upload redacts it and cuts it to its byte budget, and the report never carries it.
+   * redacted: the swap check reads how it starts, and the report never carries it.
    */
   message?: string;
+  /** With `details` only: the `file` attribute as written ("" when absent). The swap check maps a case to its file. */
+  file?: string;
+  /** With `details` only, for a failure or an error: its `type` attribute ("" when absent). */
+  failureType?: string;
+  /** With `details` only, for a failure or an error: its text (the stack, for most runners), cut to 8192 units. */
+  failureText?: string;
+}
+
+/** What `parseJunitXml` keeps besides the default fields. */
+export interface JunitParseOptions {
+  /**
+   * Also keep each case's `file` attribute, and the `type` attribute and the text of its failure or error (the swap check
+   * reads them to tell a failed assertion from a load error). Off by default, so every other reader gets the same cases.
+   */
+  details?: boolean;
 }
 
 /** Why a file was not used: a `<!` declaration, broken nesting, no JUnit root element, or nesting deeper than 256. */
@@ -64,6 +82,12 @@ function readTime(value: string | undefined): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/** The status a `<testcase>` starts with, before its children are read (see `JunitStatus`). */
+function ownStatus(attrs: ReadonlyMap<string, string>): JunitStatus {
+  const result = attrs.get("result");
+  return attrs.get("status") === "notrun" || result === "suppressed" || result === "skipped" ? "skipped" : "passed";
+}
+
 interface OpenCase {
   suite: string;
   classname: string;
@@ -72,6 +96,7 @@ interface OpenCase {
   time: number | null;
   status: JunitStatus;
   message: string | undefined;
+  failureType: string;
   /** The stack depth of the `<failure>` or `<error>` whose text is being collected, or -1. */
   collectDepth: number;
   text: string;
@@ -82,7 +107,8 @@ interface OpenCase {
  * document is not used. Every element must be closed by an end tag of the same name; a document whose first element is
  * neither `<testsuites>` nor `<testsuite>`, or that has a second root element, is `not-junit` or `malformed`.
  */
-export function parseJunitXml(text: string, maxCases: number): JunitParse {
+export function parseJunitXml(text: string, maxCases: number, options: JunitParseOptions = {}): JunitParse {
+  const details = options.details === true;
   const stack: string[] = [];
   const suites: string[] = [];
   const cases: JunitCase[] = [];
@@ -102,6 +128,7 @@ export function parseJunitXml(text: string, maxCases: number): JunitParse {
       current.status === "failed" || current.status === "error"
         ? (current.message ?? (current.text === "" ? undefined : current.text))
         : undefined;
+    const failed = current.status === "failed" || current.status === "error";
     cases.push({
       id: junitTestId(current),
       suite: current.suite,
@@ -110,6 +137,8 @@ export function parseJunitXml(text: string, maxCases: number): JunitParse {
       time: current.time,
       status: current.status,
       ...(message === undefined ? {} : { message }),
+      ...(details ? { file: current.file } : {}),
+      ...(details && failed ? { failureType: current.failureType, failureText: current.text } : {}),
     });
   };
 
@@ -133,8 +162,9 @@ export function parseJunitXml(text: string, maxCases: number): JunitParse {
         file: attrs.get("file") ?? "",
         name: attrs.get("name") ?? "",
         time: readTime(attrs.get("time")),
-        status: "passed",
+        status: ownStatus(attrs),
         message: undefined,
+        failureType: "",
         collectDepth: -1,
         text: "",
       };
@@ -161,6 +191,7 @@ export function parseJunitXml(text: string, maxCases: number): JunitParse {
           if (status !== "skipped") {
             const message = attrs.get("message");
             open.message = message === undefined ? undefined : message.slice(0, JUNIT_MESSAGE_READ_UNITS);
+            open.failureType = (attrs.get("type") ?? "").slice(0, JUNIT_MESSAGE_READ_UNITS);
             open.text = "";
             if (!event.selfClosing) open.collectDepth = stack.length + 1;
           }

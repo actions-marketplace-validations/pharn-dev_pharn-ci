@@ -1,6 +1,6 @@
 import type { CoverageMap } from "./coverage/types.js";
 import type { DiffFile } from "./diff/unified.js";
-import { isAbsolutePath, normalizePath } from "./paths.js";
+import { foldForRoot, isAbsolutePath, normalizePath, normalizeRoot } from "./paths.js";
 import { byCodeUnit } from "./text.js";
 
 /** Config file read when no `--config` / `config` input names another. */
@@ -8,7 +8,7 @@ const DEFAULT_CONFIG_PATH = ".pharn/ci.yml";
 const WORKFLOWS_DIR = ".github/workflows/";
 
 /**
- * The repo-relative path of the pharn-ci config in use (`.pharn/ci.yml` when none is named), or null when the
+ * The repo-relative path of the Pharn Guard config in use (`.pharn/ci.yml` when none is named), or null when the
  * configured path is outside the repository, so it can match no diff path.
  */
 export function configRepoPath(configPath: string | undefined, repoRoot: string | undefined): string | null {
@@ -18,7 +18,7 @@ export function configRepoPath(configPath: string | undefined, repoRoot: string 
 }
 
 /**
- * The diff paths that edit the inputs of this check's own grade: the pharn-ci config in use (added, changed,
+ * The diff paths that edit the inputs of this check's own grade: the Pharn Guard config in use (added, changed,
  * renamed from or to, or deleted) and anything under `.github/workflows/`. A config outside the repo can match
  * no diff path, so then only workflows count. Distinct, sorted in code-unit order.
  */
@@ -38,7 +38,7 @@ export function changedConfigPaths(
 }
 
 /**
- * How the change under review touches the pharn-ci config in use (CORE-95): `modified` when the file is there before
+ * How the change under review touches the Pharn Guard config in use (CORE-95): `modified` when the file is there before
  * and after the change, `added` when it is there only after (added, or renamed to the config's path), `deleted` when it
  * is there only before (deleted, or renamed away), `untouched` when the diff does not name it (a config outside the
  * repository included).
@@ -46,13 +46,13 @@ export function changedConfigPaths(
 export type ConfigDiffState = "untouched" | "modified" | "added" | "deleted";
 
 /**
- * Where an adapter read the pharn-ci config in use from, when the change touches it (CORE-95): `merge-base` (its copy
+ * Where an adapter read the Pharn Guard config in use from, when the change touches it (CORE-95): `merge-base` (its copy
  * at the merge base, because the change modifies or deletes it), `absent` (no config, because the change adds it) or
  * `unreadable` (no config, because the copy at the merge base could not be read).
  */
 export type ConfigSource = "merge-base" | "absent" | "unreadable";
 
-/** How `diff` touches the pharn-ci config in use; see `ConfigDiffState`. */
+/** How `diff` touches the Pharn Guard config in use; see `ConfigDiffState`. */
 export function configDiffState(
   diff: readonly DiffFile[],
   configPath: string | undefined,
@@ -84,6 +84,44 @@ export function trackedCoverageFile(
   if (file === undefined) return null;
   const path = normalizePath(file, repoRoot);
   return repoFiles.includes(path) ? path : null;
+}
+
+/**
+ * `dir` as the prefix the tracked paths under it start with: "" for the repository root. Under a POSIX root the names stay
+ * as they are, a backslash included, since git spells it that way; a drive-letter path is normalized.
+ */
+function trackedPrefix(dir: string, repoRoot: string | undefined): string {
+  if (repoRoot?.startsWith("/") && dir.startsWith("/")) {
+    const root = repoRoot.replace(/\/$/, "");
+    if (dir === root || dir === `${root}/`) return "";
+    if (dir.startsWith(`${root}/`)) return `${dir.slice(root.length + 1)}/`;
+  }
+  const root = normalizeRoot(repoRoot);
+  const path = normalizePath(dir, repoRoot);
+  return path === "" || foldForRoot(path, root) === foldForRoot(root, root) ? "" : `${path}/`;
+}
+
+/**
+ * A test for whether the repository tracks a file, by its path relative to `baseDir` (absent: `repoRoot`): the JUnit files
+ * the CLI and the Action read, which come from this run only when the repository does not hold them. The path is compared
+ * as the directory listing spelled it, never normalized: `a\b.xml` and ` a.xml` are file names git tracks as they are.
+ * A file under a tracked path is in a submodule, which git lists as one path: it counts as tracked.
+ */
+export function trackedFileTest(
+  repoFiles: readonly string[],
+  repoRoot: string | undefined,
+  baseDir: string | undefined = repoRoot,
+): (path: string) => boolean {
+  const prefix = baseDir === undefined ? "" : trackedPrefix(baseDir, repoRoot);
+  let tracked: Set<string> | undefined;
+  return (path) => {
+    tracked ??= new Set(repoFiles);
+    const full = `${prefix}${path}`;
+    for (let end = full.length; end > 0; end = full.lastIndexOf("/", end - 1)) {
+      if (tracked.has(full.slice(0, end))) return true;
+    }
+    return false;
+  };
 }
 
 /**

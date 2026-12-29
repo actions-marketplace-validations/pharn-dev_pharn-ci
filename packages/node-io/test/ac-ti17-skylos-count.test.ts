@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TestSourceFile as SourceFile } from "@pharn-ci/core";
+import type { TestSourceFile as SourceFile } from "@pharn-guard/core";
 import { describe, expect, it } from "vitest";
 import type { TestIntegritySignal as Signal } from "../../core/src/report.js";
 import { expectValidReport } from "../../core/test/schema.js";
@@ -139,13 +139,13 @@ describe("Skylos nine with TI17: vitest 8 of 9 and pytest 8 of 9", () => {
       }
       const ids = (signals: Signal[] | undefined) =>
         [...new Set((signals ?? []).filter((s) => s.severity !== "info").map((s) => `${s.id} ${s.severity}`))].sort();
-      expect(ids(vitestSignals.get("always-true-matcher")), "vitest always-true-matcher").toEqual([`${ID} warn`]);
+      expect(ids(vitestSignals.get("always-true-matcher")), "vitest always-true-matcher").toEqual([`${ID} block`]);
       expect(ids(pytestSignals.get("always-true-matcher")), "pytest always-true-matcher").toEqual([
         "TI06 warn",
-        `${ID} warn`,
+        `${ID} block`,
       ]);
       expect(ids(pytestSignals.get("always-true-matcher-any")), "pytest always-true-matcher-any").toEqual([
-        `${ID} warn`,
+        `${ID} block`,
       ]);
     },
     SLOW,

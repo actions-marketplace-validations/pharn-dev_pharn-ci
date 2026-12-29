@@ -13,7 +13,7 @@ const ACCEPTED = { label: "pharn/accepted", by: "Reviewer-1" };
 describe("the accept label and policy violations", { timeout: 60_000 }, () => {
   it("AC-14: accepting a report with a P08 block violation and a test-integrity block finding leaves the verdict fail, POLICY_P08 an error and report.policy unchanged", async () => {
     const core = {
-      ...(await import("@pharn-ci/core")),
+      ...(await import("@pharn-guard/core")),
       check: (await import("./text-coverage.js")).check,
     };
     const run = (policy: ResolvedPolicy | undefined) => {
@@ -40,9 +40,8 @@ describe("the accept label and policy violations", { timeout: 60_000 }, () => {
     expect(acceptedControl.verdict).not.toBe("fail");
 
     const report = run({
-      source: "app",
-      version: 3,
-      fetchedAt: "2026-10-26T12:00:00.000Z",
+      source: "file",
+      path: "policy/org.json",
       document: JSON.parse(fixture("policy-rules/p08-violates/policy.json")),
     });
     expect(report.testIntegrity.signals.some((s) => s.severity === "block")).toBe(true);
