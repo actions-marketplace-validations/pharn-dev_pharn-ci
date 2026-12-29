@@ -942,21 +942,43 @@ Both readings give one finding per line, the stronger one kept.
   conditional skip (`warn`). Only a plain statement of the same module or class body turns collection back on: `__test__ =
   True` inside a `try`, a `with`, a loop or an `if` after `__test__ = False` does not, so the finding stays when that line
   does run. The tests may still run, and the finding is a `warn`, when a `TestCase` class of the same file inherits a class
-  with an `__init__` and replaces none of its tests, and when the base that sets `__test__ = False` has an
+  with an `__init__` and replaces none of its tests, unless its own `__test__` is known to be false, and when the base that sets `__test__ = False` has an
   `__init_subclass__`, a metaclass or a decorator. False blocks: a mixin with an `__init__` that only another
   file inherits; `__test__ = {}` filled later (`__test__["doc"] = …`); a base with `__test__ = False` whose classes a later loop
   turns back on (`for c in …: c.__test__ = True`). A module-level `pytest.importorskip(…)` or `pytest.skip(…,
   allow_module_level=True)` is one `warn` finding at its line in every mode, because honest uses are common. A skip
   the test already had at the merge base gives nothing. The finding is placed at the added line that brings the form
   in: the `del`, `__test__` or later `def` line, the raise line, the module skip's line, else the test's `def` line.
-  Still missed: an `__init__` or `__new__` in a test class with a base from another file (which may be a `unittest.TestCase`,
+  What a later line of the file does to a test counts too: a test function, or a test of a class, that is bound to something else
+  or deleted (`test_x = None`, `TestUser.test_x = …`, `del TestUser.test_x`, `setattr(TestUser, "test_x", …)`), a `def` of the same
+  name under a later `if`, a skip mark set as an attribute or by a call (`test_x.pytestmark = …`, `pytest.mark.skip(test_x)`) and
+  another `__code__`, from outside the class or in its body. So does a `__test__` or a constructor set on a class or a base of the same file from outside, `__test__ = False` in
+  the body of a metaclass of the same file, a decorator of the same file that sets `__test__`, a module `__getattr__` that may answer for
+  `__test__`, and a `run` or `__call__` in a `TestCase` that does not go on to the one it replaces: through the test itself, `super()`, a `TestCase`, or a
+  `run` that is given the test or the result. It is a `warn` where the line may not
+  run (under a condition, in the `else` of a `try`, after the first line of a `try` or a `with`, or in a `with` that a `try` or another `with` is around), where a call or an import gives the new value, where a `run`
+  hands the test or the result to something else, where a class made before keeps the tests, and when a base is a name that a line which may
+  not run, an import or a call binds above the class, unless each class it may be switches the tests off, or the last of those lines is the first in a `with` or a `try`, or in a `finally`, and binds one that does.
+  `test_x = slow(test_x)` gives nothing, since the test may still run, unless `unittest.skip(…)` or a fixture is called with the test inside it; neither does a line under
+  `if __name__ == "__main__":`. A class keeps the base it was made from, whatever a later line binds its name to. `setattr`, `delattr`, `globals()`,
+  `vars()` and `locals()` are read under another name too (`put = setattr`, `builtins.setattr`, `type.__setattr__`), and `globals()` in the body of
+  a class; where the file may give such a name another value the finding is a `warn`, and below a `def` or a literal of that name there is none. A
+  constructor, a `run` or a `__test__` put back by a line that surely runs from the name that kept it (`kept = TestUser.run`) counts as it was. Of several bases the first that has a `run` counts, in
+  Python's own order; one that comes after a base from another file is a `warn`, since that base may have a `run` too, and so is a `run` beside a
+  `__call__` that may go past it (it takes `run` or `debug` from `super()` or a class). A class with more than 20 bases beside the ones it names itself
+  is a `warn` when one of them switches it off. False blocks: a test replaced and later put back from a name that kept it (`TestUser.test_x = kept`).
+  Still missed: a test changed through another name of it or of its class (`T = TestUser; T.test_x = None`); marks copied from another test, or
+  a kept list of marks that a method changes (`marks.append(…)`); a `run` in a class whose base is `TestCase` under a name the file or
+  `unittest.case` gives it (`TC = unittest.TestCase`); an `__init__` or `__new__` in a test class with a base from another file (which may be a `unittest.TestCase`,
   collected all the same; `abc.ABC`, `typing.Generic` and `typing.Protocol` are known not to be), or made by a decorator such as
   `@dataclass`, a metaclass or a builtin base under another name (`B = dict`); a base from another file named like a
-  `TestCase` that is not one (the `__init__` finding is then a `warn`); a `__test__` set through a call (`globals()["__test__"] = False`, `setattr(…)`,
-  `test_x.__dict__[…] = …`), a `global` in a
-  function or class, or in another file; a `def` under `while`, `try`, `with` or `match` (only `if` is read); a `del test_x` or `test_x.__test__` assignment
-  inside an `if`, a function or any block of statements other than the one holding the `def`; a test rebound by an
-  assignment (`test_x = None`) or an import; a parametrize table that is a name, a call or a comprehension that turns
+  `TestCase` that is not one (the `__init__` finding is then a `warn`); a `def` moved under `while`, `for`, `try`, `with` or `match` (only
+  `if` is read), and a later line that changes a test whose `def` stands in such a block; a test of a class inside another class
+  changed from outside it; a name or an attribute set in a way that does not show it (`exec`, `test_x.__dict__[…] = …`, a method of
+  `globals()`, a computed name in `setattr`), in a function or class of its own, or in another file; what a metaclass, an
+  `__init_subclass__` or a class factory does as it runs; a star import below a test that binds its name; an assertion method of a
+  `TestCase` replaced by one that checks nothing; a test turned into a coroutine or a generator, which some pytest versions do not run;
+  a parametrize table that is a name, a call or a comprehension that turns
   out empty (only the `[]` and `()` literals are read); `pytest.importorskip` inside a test body or inside a function;
   a subclass of `unittest.SkipTest`; a module skip in `conftest.py`. A `def` added above an existing test of the same
   name is the one pytest never collects, but tests of one name are paired in line order, so it is reported as a skip of
